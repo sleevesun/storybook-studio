@@ -1,0 +1,13 @@
+{
+  "name": "storybook-studio",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "desktop:build": "zsh desktop/build.zsh",
+    "test": "node --test test/*.test.mjs"
+  }
+}
