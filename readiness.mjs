@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { apis, claudeScope, cliCommand, executable, ServiceError, tools } from './catalog.mjs'
+import { workBuddyBundleFor } from './runtimes.mjs'
 import { serviceFailure } from './model-errors.mjs'
 import { prepare } from './lessons.mjs'
 import { createShelf } from './shelf.mjs'
@@ -20,7 +21,13 @@ export async function runtimeStamp(c) {
   if (!exe) return ''
   try {
     const file = await stat(exe)
-    return createHash('sha256').update([exe, file.size, file.mtimeMs].join('|')).digest('hex').slice(0, 20)
+    const parts = [exe, file.size, file.mtimeMs]
+    const bundle = workBuddyBundleFor(exe)
+    if (bundle) {
+      const module = await stat(bundle.module)
+      parts.push(module.size, module.mtimeMs, process.version)
+    }
+    return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 20)
   } catch { return '' }
 }
 

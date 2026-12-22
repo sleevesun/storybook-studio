@@ -263,7 +263,7 @@ export function studio({
     const list = await catalog()
     await Promise.all(list.local.map(async item => {
       const matches = lessonChecks.filter(r => r.provider === item.id)
-      if (matches.length && item.installed) {
+      if (matches.length && item.availability === 'cli') {
         const stamp = await runtimeStamp({ provider: item.id })
         item.checked = matches.filter(r => r.stamp === stamp).map(({ model, checkedAt }) => ({ model, checkedAt }))
       }
@@ -744,6 +744,9 @@ export function studio({
             candidate = configuration(data, config)
             if (candidate.provider === 'workbuddy-desktop')
               throw new ServiceError('绘本搭子无法直接使用 WorkBuddy 桌面端登录，请选择 CodeBuddy CLI 或 API Key。', 'tool')
+            if (data.skipVerify && !data.test && tools[candidate.provider] && !(await runtimeStamp(candidate))) {
+              throw new ServiceError('未找到可调用的 ' + tools[candidate.provider].name + '，请重新检测工具。', 'tool')
+            }
           } catch (e) {
             e.stage ||= 'tool'
             throw e

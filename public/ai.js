@@ -164,6 +164,33 @@ async function requestServerTTS(text, lang, speed, bookId, signal) {
   return r.blob()
 }
 
+function localToolGroups(entries) {
+  // 桌面端的信息随对应 CLI 展示。保留旧接口中的 WorkBuddy 记录，但不重复计数。
+  const groups = { cli: [], desktop: [], missing: [] }
+  for (const entry of entries) {
+    if (entry.transport === 'desktop-bridge') continue
+    if (entry.availability === 'cli') groups.cli.push(entry)
+    else if (entry.availability === 'desktop-only') groups.desktop.push(entry)
+    else groups.missing.push(entry)
+  }
+  return groups
+}
+
+function localToolDetails({ cli, desktop, missing }) {
+  const names = entry => esc(entry.desktopNames.join('、'))
+  const cliName = entry => esc(entry.cliName || entry.name)
+  const paired = cli.filter(entry => entry.desktopNames.length).map(entry =>
+    '<p>已识别 ' + names(entry) + '，可选择 ' + cliName(entry) + '。</p>').join('')
+  const pending = desktop.length ? '<details class="absent"><summary>已安装桌面端，缺少 CLI（' +
+    desktop.length + '）<span>' + desktop.map(names).join('、') + '</span></summary>' +
+    '<ul>' + desktop.map(entry => '<li>' + names(entry) + ' 需要 ' + cliName(entry) +
+      '（<code>' + entry.commands.map(esc).join('</code> 或 <code>') + '</code>）</li>').join('') + '</ul>' +
+    '<p>请安装对应的命令行工具并点击「重新检测工具」。若修改过 PATH，请重启绘本搭子。</p></details>' : ''
+  const absent = missing.length ? '<details class="absent"><summary>未检测到的工具（' +
+    missing.length + '）</summary><p>' + missing.map(entry => esc(entry.name)).join('、') + '</p></details>' : ''
+  return paired || pending || absent ? '<div class="toolDiscovery">' + paired + pending + absent + '</div>' : ''
+}
+
 async function settings(initialTab = 'model') {
   await Promise.all([statusRequest, ttsStatusRequest])
   if (modal.open) closeModal(true)
@@ -326,7 +353,8 @@ async function settings(initialTab = 'model') {
 
     function toolLabel(entry) {
       const count = entry.checked?.length
-      return entry.name + (count ? ' · ' + count + ' 个模型实测可备课' : '')
+      const origin = entry.bundledIn ? '（内置）' : ''
+      return entry.name + origin + (count ? ' · ' + count + ' 个模型实测可备课' : '')
     }
 
     function updateChecked(f, time) {
@@ -350,17 +378,9 @@ async function settings(initialTab = 'model') {
       const chosen = provider.provider === entry.id ? provider.model : ''
       const pick = $('#modelChoice')
       if (!pick) return
-      const blocked = entry.transport === 'desktop-bridge'
-      pick.disabled = blocked
-      pick.innerHTML = blocked ? '<option>暂不支持直接调用</option>' : modelOptions(entry, names, chosen)
+      pick.disabled = false
+      pick.innerHTML = modelOptions(entry, names, chosen)
       $('#modelOrigin').textContent = explanation
-      if (blocked) {
-        saveBtn.disabled = true
-        saveBtn.textContent = '暂不可用'
-        $('#skipVerify').closest('label').hidden = true
-        rail.hidden = true
-        return
-      }
       const update = () => {
         $('#manual').hidden = pick.value !== 'manual'
         describeSelection()
@@ -423,6 +443,12 @@ async function settings(initialTab = 'model') {
         const res = await fetch('/api/models/' + id)
         const info = await res.json()
         if (call !== generation || !modal.open || panel !== 'settings' || !pickArea.isConnected) return
+        if (!res.ok && info.stage === 'tool') {
+          $('#modelChoice').innerHTML = '<option>工具不可用</option>'
+          $('#skipVerify').closest('label').hidden = true
+          setMetric(info.error, 'bad')
+          return
+        }
         if (!res.ok) throw Error(info.error)
         if (info.loggedIn === false || info.status === 'login_required') {
           entry.checked = []
@@ -454,27 +480,20 @@ async function settings(initialTab = 'model') {
         b.classList.toggle('on', on)
         b.setAttribute('aria-selected', String(on))
       }
-      const all = registry[source]
-      const items = all.filter(x => source === 'api' || x.installed)
+      const groups = source === 'local' ? localToolGroups(registry.local) : null
+      pickArea.dataset.source = source
+      const items = groups ? groups.cli
         .sort((a, b) => Number(!!b.checked?.length) - Number(!!a.checked?.length))
+        : registry.api
       const selected = items.find((x) => x.id === id) || items.find((x) => x.id === provider.provider) || items[0]
-      const rest = all.filter((x) => !items.includes(x))
       pickArea.innerHTML = selected
         ? label(
-            source === 'api' ? '服务商' : '已检测到的本机工具',
+            groups ? '可调用的命令行工具（' + items.length + '）' : '服务商',
             '<select id="source" name="provider">' + opt(items.map((x) => [x.id, toolLabel(x)]), selected.id) + '</select>',
           ) + '<div id="modelArea"></div>'
-        : '<p class="sub">本机未检测到已安装的命令行工具，切换到「API Key / 本机代理」即可继续使用。</p>'
-      if (rest.length) {
-        pickArea.insertAdjacentHTML(
-          'beforeend',
-          '<details class="absent"><summary>未检测到的工具（' +
-            rest.length +
-            '）</summary><p>' +
-            rest.map((x) => esc(x.name)).join('、') +
-            '</p></details>',
-        )
-      }
+        : '<p class="sub">暂未找到可调用的命令行工具。也可以切换到「API Key / 本机代理」。</p>'
+      if (groups) pickArea.insertAdjacentHTML('beforeend', localToolDetails(groups))
+      saveBtn.hidden = !selected
       if (!selected) {
         rail.hidden = probeBtn.hidden = true
         saveBtn.disabled = true
@@ -490,14 +509,27 @@ async function settings(initialTab = 'model') {
       saveBtn.disabled = true
       probeBtn.hidden = true
       const n = ++generation
+      const rescan = $('#rescan')
+      rescan.disabled = true
+      pickArea.setAttribute('aria-busy', 'true')
       try {
         const r = await fetch('/api/catalog')
-        registry = await r.json()
+        if (!r.ok) throw Error()
+        const list = await r.json()
         if (!modal.open || panel !== 'settings' || generation !== n || !pickArea.isConnected) return
-        if (first && !registry.local.some((x) => x.installed)) source = 'api'
+        registry = list
+        if (first && registry.local.every(x => x.availability === 'missing')) source = 'api'
         drawSource(current)
       } catch {
-        if (modal.open && panel === 'settings') setMetric('没有连接到本机服务，请重新启动绘本搭子。', 'bad')
+        if (generation === n && pickArea.isConnected) {
+          pickArea.innerHTML = ''
+          registry = null
+          rail.hidden = saveBtn.hidden = true
+          setMetric('没有连接到本机服务，请启动绘本搭子后重新检测工具。', 'bad')
+        }
+      } finally {
+        rescan.disabled = false
+        pickArea.removeAttribute('aria-busy')
       }
     }
 

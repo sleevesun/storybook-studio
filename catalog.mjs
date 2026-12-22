@@ -1,10 +1,10 @@
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, rm, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { delimiter, join, isAbsolute } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { runtimeDefinitions, runtimeById } from './runtimes.mjs'
+import { runtimeDefinitions, runtimeById, workBuddyBundleFor, workBuddyBundles } from './runtimes.mjs'
 
 const execute = promisify(execFile)
 const isWin = platform() === 'win32'
@@ -97,7 +97,8 @@ const extraFolders = isWin
     ]
 
 const folders = [
-  ...new Set([...rawPath.split(delimiter), ...extraFolders].filter((s) => s && isAbsolute(s))),
+  ...new Set([...rawPath.split(delimiter).map(s => isWin ? s.replace(/^"(.*)"$/, '$1') : s), ...extraFolders]
+    .filter((s) => s && isAbsolute(s))),
 ]
 safeEnv.PATH = folders.join(delimiter)
 if (isWin && safeEnv.Path) safeEnv.Path = safeEnv.PATH
@@ -107,6 +108,11 @@ if (isWin && safeEnv.Path) safeEnv.Path = safeEnv.PATH
 // 仅用于固定选项、已校验的模型 ID 和本机路径，提示词始终走标准输入。
 export function cliCommand(exe, args, options) {
   const settings = { windowsHide: true, env: safeEnv, ...options }
+  // 只为已知的 WorkBuddy 随包脚本选择它的专用模块，不修改独立 CLI 的环境。
+  if (workBuddyBundleFor(exe)) {
+    const env = { ...settings.env, CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' }
+    return [process.execPath, [exe, ...args], { ...settings, env }]
+  }
   if (!isWin || !/\.(cmd|bat)$/i.test(exe)) return [exe, args, settings]
   if (/["\0\r\n]/.test(exe)) throw new ServiceError('命令行工具路径无效。', 'tool')
   const quoted = args.map(arg => {
@@ -160,6 +166,48 @@ async function findPackagedCodex() {
   }
 }
 
+function buddyModels(help) {
+  const line = help.match(/Currently supported:\s*\(([^)]+)\)/i)?.[1]
+  return line ? line.split(',').map(x => x.trim())
+    .filter(x => !/^(?:deepseek-v4-pro|minimax-m2|glm-4\.5-air|hy4flash-free)/i.test(x)) : []
+}
+
+// 内置脚本只读版本时不加载运行模块。隔离用户配置，用 --help 核对备课所需的参数。
+async function probeBundle(entry) {
+  const cwd = await mkdtemp(join(tmpdir(), 'studio-buddy-'))
+  try {
+    const env = {
+      ...safeEnv, HOME: cwd, USERPROFILE: cwd, APPDATA: cwd, LOCALAPPDATA: cwd,
+      TEMP: cwd, TMP: cwd, CODEBUDDY_HOME: cwd, CODEBUDDY_CONFIG_DIR: cwd, NO_COLOR: '1',
+    }
+    const { stdout } = await execute(...cliCommand(entry, ['--help'], { cwd, env, timeout: 8000 }))
+    const required = ['--print', '--model', '--input-format', '--output-format', 'stream-json',
+      '--tools', '--strict-mcp-config', '--setting-sources', '--no-session-persistence']
+    return required.every(flag => stdout.includes(flag)) ? { models: buddyModels(stdout) } : null
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}
+
+// 同一版本只缓存成功的检查和候选名，不缓存命令原文。并发请求共享一次探测。
+const bundleChecks = new Map()
+async function checkBundle({ app, entry, module }) {
+  try {
+    const files = await Promise.all([app.path, entry, module].map(path => stat(path)))
+    if (!files.every(file => file.isFile())) return null
+    const stamp = files.map(file => file.size + '-' + file.mtimeMs).join('|')
+    const last = bundleChecks.get(entry)
+    if (last?.stamp === stamp) return last.result
+    const result = probeBundle(entry).catch(() => null)
+    bundleChecks.set(entry, { stamp, result })
+    const info = await result
+    if (!info && bundleChecks.get(entry)?.result === result) bundleChecks.delete(entry)
+    return info
+  } catch {
+    return null
+  }
+}
+
 export async function executable(id) {
   const runtime = runtimeById[id]
   if (!runtime || runtime.transport === 'desktop-bridge') return null
@@ -171,12 +219,23 @@ export async function executable(id) {
   if (id === 'codex' && process.env.STORYBOOK_CODEX) paths.unshift(process.env.STORYBOOK_CODEX)
   paths.push(...(runtime.extraPaths || []))
   if (id === 'codex' && packagedCodex) paths.push(packagedCodex)
-  const mode = isWin ? constants.F_OK : constants.X_OK
   for (const path of paths) {
     try {
-      await access(path, mode)
+      const file = await stat(path, { bigint: true })
+      if (!file.isFile()) continue
+      if (!isWin) await access(path, constants.X_OK)
+      // Windows 路径可能是短文件名、目录联接或不同大小写。按文件身份排除同名桌面程序。
+      if (isWin && runtime.desktopApps?.length) {
+        const apps = await Promise.all(runtime.desktopApps.map(app => stat(app.path, { bigint: true }).catch(() => null)))
+        if (apps.some(app => app && file.dev === app.dev && file.ino === app.ino)) continue
+      }
       return path
     } catch {}
+  }
+  if (id === 'buddy') {
+    for (const bundle of workBuddyBundles) {
+      if (await checkBundle(bundle)) return bundle.entry
+    }
   }
   if (isWin && id === 'codex') {
     packagedCodex = await findPackagedCodex()
@@ -185,28 +244,29 @@ export async function executable(id) {
   return null
 }
 
-async function desktopInstalled(id) {
-  const path = runtimeById[id]?.desktopApp
-  if (!path) return false
-  try {
-    await access(path, constants.F_OK)
-    return true
-  } catch {
-    return false
-  }
+async function desktopNames(runtime) {
+  const names = await Promise.all((runtime.desktopApps || []).map(async ({ name, path }) => {
+    try {
+      const item = await stat(path)
+      if (isWin ? item.isFile() : item.isDirectory()) return name
+    } catch {}
+  }))
+  return [...new Set(names.filter(Boolean))]
 }
 
 export async function catalog() {
   const local = await Promise.all(
-    Object.entries(tools).map(async ([id, s]) => ({
-      id,
-      name: s.name,
-      models: s.models,
-      installed: s.transport === 'desktop-bridge' ? await desktopInstalled(id) : !!(await executable(id)),
-      authHint: s.authHint,
-      transport: s.transport,
-      imageTransport: s.imageTransport,
-    })),
+    Object.entries(tools).map(async ([id, s]) => {
+      const [exe, apps] = await Promise.all([executable(id), desktopNames(s)])
+      const bundle = workBuddyBundleFor(exe)
+      return {
+        id, name: s.name, models: s.models,
+        installed: s.transport === 'desktop-bridge' ? !!apps.length : !!exe,
+        availability: exe ? 'cli' : apps.length ? 'desktop-only' : 'missing',
+        desktopNames: apps, commands: s.bins, cliName: s.cliName, bundledIn: bundle?.app.name,
+        authHint: s.authHint, transport: s.transport, imageTransport: s.imageTransport,
+      }
+    }),
   )
   return {
     local,
@@ -232,7 +292,8 @@ export async function candidates(id) {
     }
   }
   const exe = await executable(id)
-  if (!exe) throw new ServiceError('没有找到对应的命令行工具，请安装并登录后重新检测。')
+  if (!exe) throw new ServiceError('未找到可调用的 ' + runtime.name + '，请安装命令行工具并重新检测。', 'tool')
+  const bundle = workBuddyBundleFor(exe)
   const cwd = await mkdtemp(join(tmpdir(), 'reading-models-'))
   const outputOf = (e) => [e?.stdout, e?.stderr, e?.message].filter(Boolean).join('\n').trim()
   const classify = (e) => {
@@ -312,13 +373,7 @@ export async function candidates(id) {
         .map((m) => m.modelId || m.id || m)
         .filter((s) => /^gemini-(?:[2-9]|pro|flash)/.test(s) && !/(audio|embedding|tts|live|image-gen|customtools)/.test(s))
     } else if (runtime.modelDiscovery === 'buddy') {
-      const line = (await read('--help')).match(/Currently supported:\s*\(([^)]+)\)/i)?.[1]
-      if (line) {
-        models = line
-          .split(',')
-          .map((x) => x.trim())
-          .filter((x) => !/^(?:deepseek-v4-pro|minimax-m2|glm-4\.5-air|hy4flash-free)/i.test(x))
-      }
+      models = bundle ? (await checkBundle(bundle))?.models || [] : buddyModels(await read('--help'))
     } else if (runtime.modelDiscovery === 'agy') {
       models = (await read('models'))
         .split('\n')
@@ -377,6 +432,7 @@ export async function candidates(id) {
   const fallbackHasModels = tools[id].models.length > 0
   const message =
     diagnostic?.message ||
+    (bundle && '使用 ' + bundle.app.name + ' 内置的 CodeBuddy CLI。桌面端登录不代表 CLI 已授权，请检测所选模型。') ||
     (runtime.modelDiscovery === 'claude' && detected
       ? '已检测到 Claude Code CLI，以下为常用视觉候选模型。' + (tools[id].authHint ? ' ' + tools[id].authHint : '')
       : detected

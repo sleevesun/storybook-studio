@@ -2403,7 +2403,7 @@ dialog.zoom[open] {
 #checkElapsed { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
 #stab-model { gap: 13px; min-width: 0; }
 #stab-model #modelArea, #stab-model #pickArea { gap: 11px; min-width: 0; }
-#stab-model .endRow {
+#stab-model .endRow:has(#stopProbe:not([hidden])) {
   position: sticky;
   bottom: -1px;
   z-index: 1;
@@ -2413,11 +2413,34 @@ dialog.zoom[open] {
 }
 #modelArea .smallTick { font-size: 13px; color: var(--dim); }
 #modelOrigin, #testStatus { overflow-wrap: anywhere; }
+.toolDiscovery {
+  display: grid;
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.toolDiscovery summary span { color: var(--ink); margin-inline-start: 6px; }
+.toolDiscovery ul { margin: 4px 0; padding-left: 21px; }
+.toolDiscovery details[open] summary { color: var(--ink); font-weight: 550; }
+#pickArea[aria-busy] { opacity: .7; }
+#pickArea select { text-overflow: ellipsis; }
+@media (min-width: 660px) {
+  #pickArea[data-source="local"]:has(#source) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #pickArea[data-source="local"] #modelArea { display: contents; }
+  #pickArea[data-source="local"] :is(#manual, #modelOrigin, .smallTick, .toolDiscovery) { grid-column: 1 / -1; }
+}
 :root[data-theme='dark'] #modelChecks { --check-ok: #89d5ac; }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] #modelChecks { --check-ok: #89d5ac; }
 }
 @media (max-width: 500px) {
+  .toolDiscovery summary span { display: block; margin-inline-start: 15px; }
   #modelChecks li { gap: 4px; font-size: 12px; }
   #modelChecks b { width: 18px; height: 18px; }
   #modelChecks li:not(:last-child)::after { margin: 0 6px 0 2px; }

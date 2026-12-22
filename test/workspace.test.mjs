@@ -20,6 +20,7 @@ async function workspace(t) {
   const server = studio({
     configDir: join(dir, 'settings'),
     initial: { provider: 'buddy', model: 'hy4std', verified: true },
+    runtimeStamp: async () => 'workspace-test',
     verify: async () => {},
     invoke: async ({ prompt, schema }, model) => {
       const { 输入页码:numbers, 已有讲稿:scripts } = JSON.parse(prompt.split('\n').at(-1))
@@ -285,6 +286,27 @@ test('导入中途保存失败可预览并复用原图，成功后只留一本�
   assert.equal((await shelf.getBook('local-303')).pages.length, 1)
   assert.equal((await shelf.listBooks()).length, 3)
   await assert.rejects(fetch(src))
+})
+
+test('本机工具按命令行和桌面端分组，桌面程序不会重复出现在缺失列表', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const entries = [
+    { id: 'codex', name: 'Codex', availability: 'cli', desktopNames: [] },
+    { id: 'buddy', name: 'CodeBuddy CLI', availability: 'cli', desktopNames: ['WorkBuddy', 'WorkBuddy AI'] },
+    { id: 'workbuddy-desktop', transport: 'desktop-bridge', availability: 'desktop-only' },
+    { id: 'qoder', name: 'Qoder CLI', availability: 'desktop-only', desktopNames: ['Qoder'], commands: ['qodercli', 'qoder'] },
+    { id: 'qwen', name: 'Qwen Code', availability: 'missing' },
+  ]
+  run('const testTools = localToolGroups(' + JSON.stringify(entries) + ')')
+  assert.equal(run('testTools.cli.map(t => t.id).join()'), 'codex,buddy')
+  assert.equal(run('testTools.desktop.map(t => t.id).join()'), 'qoder')
+  assert.equal(run('testTools.missing.map(t => t.id).join()'), 'qwen')
+  const html = run('localToolDetails(testTools)')
+  assert.match(html, /WorkBuddy、WorkBuddy AI，可选择 CodeBuddy CLI/)
+  assert.match(html, /已安装桌面端，缺少 CLI（1）.*Qoder CLI.*qodercli/)
+  assert.match(html, /未检测到的工具（1）<\/summary><p>Qwen Code<\/p>/)
+  assert.equal(run('localToolDetails(localToolGroups([]))'), '')
 })
 
 test('Edge 异步返回英语音色时刷新已打开的选择框，保留用户选择', async t => {

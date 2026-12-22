@@ -17,7 +17,7 @@ export function serviceFailure(id, value) {
   if (/model not found|unknown model|invalid model|model.{0,80}not (?:available|supported|found)|no access to.{0,32}model|permission_denied|access denied|forbidden|\b403\b|模型.{0,12}(?:无权限|不可用)/i.test(text))
     return account('无法使用所选模型，请核对模型名称和账号权限。')
   if (/\b401\b|not (?:logged|signed) in|authentication (?:required|failed|error)|please (?:use |run )?\/?login|login required|please sign in|unauthorized|invalid (?:api key|credentials)|invalid_api_key|(?:oauth|token|credentials).{0,24}(?:expired|invalid)|尚未登录|需要登录|请先登录|登录已过期/i.test(text)) {
-    if (id === 'buddy') return account('尚未登录。WorkBuddy 桌面端和命令行分别登录，请在终端运行 codebuddy /login。')
+    if (id === 'buddy') return account('未通过授权。桌面端和命令行分别登录。请使用独立的 CodeBuddy CLI 运行 codebuddy /login 后重试。')
     if (apis[id]) return account('未通过授权，请检查 API Key。')
     const command = runtimeById[id]?.authCommand
     return account('未通过授权。请' + (command ? '在终端运行 ' + command + ' 完成登录。' : '重新登录该工具。'))
