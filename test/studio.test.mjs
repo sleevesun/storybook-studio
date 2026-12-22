@@ -603,6 +603,19 @@ test('TTS 配置校验、MP3 本地缓存命中与局域网陪读配对鉴权边
   })
   assert.equal(lanAudio.status, 200)
   assert.equal(lanAudio.headers.get('x-audio-cache'), 'hit')
+  const remoteAudio = await (await fetch(lanBase + '/api/tts/status', { headers: { Cookie: cookie } })).json()
+  for (const name of ['packs', 'providers', 'endpoint', 'key', 'hasKey']) assert.equal(name in remoteAudio, false)
+  for (const [route, data] of [
+    ['/preview', {}], ['/check', {}], ['/setup', { provider: 'edge' }], ['/config', { provider: 'system' }],
+    ['', { force: true }], ['', { prepare: true }],
+  ]) {
+    const denied = await fetch(lanBase + '/api/tts' + route, {
+      method: 'POST',
+      headers: { Origin: lanBase, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookId: 'sock', text: 'Hi', ...data }),
+    })
+    assert.equal(denied.status, 403, route || JSON.stringify(data))
+  }
 
   assert.equal((await fetch(lanBase + '/api/catalog', { headers: { Cookie: cookie } })).status, 403)
   assert.equal(

@@ -13,7 +13,8 @@ import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp 
 import { verifyVision } from './vision.mjs'
 import { localEndpoint } from './endpoints.mjs'
 import { ShelfError, ShelfConflict, createShelf, formatBookMarkdown, validBookId, validImageFile } from './shelf.mjs'
-import { ttsProviders, validateTTSConfig, synthesizeSpeech } from './tts.mjs'
+import { synthesizeSpeech } from './tts.mjs'
+import { createSpeechService } from './speech/service.mjs'
 import { qrSvg } from './qr.mjs'
 
 function errorText(e, path) {
@@ -77,19 +78,6 @@ const describe = (c, isLocal = true, shelfPath = '') => ({
   isLocal,
   platform: platform(),
   shelfPath: isLocal ? shelfPath : '',
-})
-
-const describeTTS = (c, isLocal = true) => ({
-  provider: c.provider,
-  name: ttsProviders[c.provider]?.name || ttsProviders.system.name,
-  voice: c.voice || '',
-  region: c.region || '',
-  model: c.model || '',
-  endpoint: isLocal ? c.endpoint || '' : undefined,
-  requiresKey: Boolean(ttsProviders[c.provider]?.requiresKey),
-  hasKey: Boolean(c.key),
-  ready: c.provider === 'system' || !ttsProviders[c.provider]?.requiresKey || Boolean(c.key),
-  providers: Object.values(ttsProviders),
 })
 
 const same = (a, b) =>
@@ -197,6 +185,7 @@ export function studio({
   checkAccount = inspectAccount,
   runtimeStamp = identifyRuntime,
   synthesize = synthesizeSpeech,
+  voiceRuntime,
   initial = { provider: 'codex', model: tools.codex.models[0] },
   shelf: providedShelf,
   shelfDir,
@@ -206,7 +195,7 @@ export function studio({
 } = {}) {
   const shelf = providedShelf || createShelf({ shelfDir, configDir })
   let config = { ...initial }
-  let ttsConfig = { provider: 'system', voice: '', region: '', model: '', endpoint: '', key: '' }
+  const speech = createSpeechService(shelf, synthesize, persistConfig, voiceRuntime)
   const verifiedSet = new Set()
   // 旧版 verifiedModels 只证明识图。备课实测单独记录，不复用 API 凭据之间的结论。
   let lessonChecks = [], apiCheck = null, pendingLesson = null
@@ -228,9 +217,7 @@ export function studio({
     if (cfg.verificationVersion === 2) {
       for (const sig of cfg.verifiedModels) verifiedSet.add(sig)
     }
-    if (Object.hasOwn(ttsProviders, cfg.tts.provider) && (cfg.tts.provider !== 'custom' || cfg.tts.endpoint)) {
-      ttsConfig = { ...ttsConfig, ...cfg.tts }
-    }
+    speech.hydrate(cfg.tts)
     const choice = cfg.choice || process.env.STUDIO_LEGACY_CHOICE || process.env.STUDIO_CHOICE || ''
     const [provider, model, extra] = choice.split('|')
     if (extra == null && (Object.hasOwn(tools, provider) || Object.hasOwn(apis, provider)) &&
@@ -502,7 +489,7 @@ export function studio({
           return send(200, await statusForClient(isLocal))
         }
         if (path === '/api/tts/status') {
-          return send(200, describeTTS(ttsConfig, isLocal))
+          return send(200, speech.describe(isLocal))
         }
         if (path === '/api/lan') {
           if (!isLocal) return send(403, { error: '仅限在电脑端管理手机/Pad 连接。' })
@@ -518,7 +505,7 @@ export function studio({
           if (!Object.hasOwn(tools, id)) return send(404, {})
           return send(200, await candidates(id))
         }
-        if (path === '/api/shelf/changes') return send(200, shelf.status())
+        if (path === '/api/shelf/changes') return send(200, { ...shelf.status(), speechRevision: speech.revision })
         if (path === '/api/shelf/snapshot') {
           const snapshot = await shelf.snapshot()
           if (!isLocal) snapshot.folder = ''
@@ -561,7 +548,7 @@ export function studio({
         if (path === '/favicon.ico') return send(204, '', 'text/plain')
         const file = path === '/' ? '/index.html' : path
         if (
-          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples)\.js|(?:style|coach)\.css|(?:state|guide)\.mjs|vendor\/pdf(?:\.worker)?\.mjs|images\/(?:hero|sock[0-5]|bear[0-3])\.jpg)$/.test(
+          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples|speech)\.js|(?:style|coach|speech)\.css|(?:state|guide)\.mjs|vendor\/pdf(?:\.worker)?\.mjs|images\/(?:hero|sock[0-5]|bear[0-3])\.jpg)$/.test(
             file,
           )
         ) {
@@ -631,50 +618,23 @@ export function studio({
         return send(403, { error: '请从工作台内操作。' })
       }
 
-      // TTS synthesis (available to both local and paired LAN devices for bedtime reading!)
-      if (path === '/api/tts') {
-        const data = await jsonBody(req, 32 * 1024)
-        if (ttsConfig.provider === 'system') {
-          return send(400, { error: '当前使用设备原生朗读，无需服务端合成。' })
+      if (path === '/api/tts' || path === '/api/tts/preview' || path === '/api/tts/check') {
+        const preview = path === '/api/tts/preview'
+        const check = path === '/api/tts/check'
+        const data = await jsonBody(req, check ? 2 * 1024 * 1024 : 32 * 1024)
+        if (!isLocal && (preview || check || data.prepare || data.force)) {
+          return send(403, {error:'生成、试听和重做语音仅限电脑端。'})
         }
-        const selectedVoice = ttsConfig
-        const targetShelf = shelf.status().shelfId
-        if (scope && scope !== targetShelf) return send(409, { error: '书库已切换，请刷新后重试。' })
-        const text = String(data.text || '').trim()
-        const speed = Number(data.speed || 1)
-        const lang = String(data.lang || 'en-US')
-        const bookId = typeof data.bookId === 'string' ? data.bookId : ''
-        const cacheKey = shelf.audioKey(selectedVoice, speed, text, lang)
-        const cached = await shelf.readAudioCache(bookId, cacheKey)
-        if (cached) {
-          res.writeHead(200, {
-            ...headers,
-            'Content-Type': 'audio/mpeg',
-            'Cache-Control': 'private, max-age=86400',
-            'X-Audio-Cache': 'hit',
-          })
-          return res.end(cached)
-        }
-        if (ttsProviders[selectedVoice.provider]?.requiresKey && !selectedVoice.key) {
-          return send(400, { error: '这段语音还没有缓存，请先在电脑端填写语音密钥。' })
-        }
+        const target = shelf.status().shelfId
+        if (scope && scope !== target) return send(409, {error:'书库已切换，请刷新后重试。'})
+        if (check) return send(200,await speech.check(data.bookId,data.items,data.revision))
         const ctrl = new AbortController()
-        res.on('close', () => {
-          if (!res.writableEnded) ctrl.abort()
-        })
-        const audio = await synthesize({
-          text,
-          lang,
-          speed,
-          config: selectedVoice,
-          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(30_000)]),
-        })
-        await shelf.writeAudioCache(bookId, cacheKey, audio, targetShelf).catch(() => {})
-        res.writeHead(200, {
-          ...headers,
-          'Content-Type': 'audio/mpeg',
-          'Cache-Control': 'private, max-age=86400',
-          'X-Audio-Cache': 'miss',
+        res.on('close', () => { if (!res.writableEnded) ctrl.abort() })
+        const {audio,cache,playbackRate} = await speech.speak(data,{local:isLocal,preview,scope:target,signal:ctrl.signal})
+        if (data.prepare) return send(200,{cache})
+        res.writeHead(200,{
+          ...headers, 'Content-Type':'audio/mpeg', 'Cache-Control':'private, no-store',
+          'X-Audio-Cache':cache, 'X-Playback-Rate':String(playbackRate),
         })
         return res.end(audio)
       }
@@ -709,21 +669,11 @@ export function studio({
       }
 
       if (path === '/api/tts/config') {
-        const data = await jsonBody(req, 8192)
-        const next = validateTTSConfig(data, ttsConfig)
-        if (persistConfig) {
-          await shelf.writeConfig({
-            tts: {
-              provider: next.provider,
-              voice: next.voice,
-              region: next.region,
-              model: next.model,
-              endpoint: next.endpoint,
-            },
-          })
-        }
-        ttsConfig = next
-        return send(200, describeTTS(ttsConfig, isLocal))
+        return send(200, await speech.configure(await jsonBody(req,8192)))
+      }
+      if (path === '/api/tts/setup') {
+        const data = await jsonBody(req,1024)
+        return send(200,speech.setup(data.provider,data.cancel === true))
       }
 
       if (task) return send(409, { error: '还有一个任务在进行，请稍后再试。' })
@@ -835,6 +785,7 @@ export function studio({
   server.startLan = startLan
   server.stopLan = stopLan
   server.shutdown = () => {
+    speech.close()
     task?.abort()
     stopLan(false).catch(() => {})
     server.close()

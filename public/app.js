@@ -129,6 +129,7 @@ function titlebar() {
  <span class="saved">${icon(savedLabel() === '已保存' ? 'CircleCheck' : 'Info', 15)}${savedLabel()}</span></div>${layoutPicker()}<div class="row actions">
  ${provider.isLocal && book.custom ? btn('manage:' + books.indexOf(book), icon('Layers', 17) + '<span>书页</span>', 'ghost manageBtn', '管理书页（排序、删页、补页、设封面）') : ''}
  ${provider.isLocal ? btn('plan:' + books.indexOf(book), icon('Sparkles', 17) + '<span>' + (hasResume ? '续跑备课' : '整本备课') + '</span>', 'ghost prepareBtn', '整本备课') : ''}
+ ${provider.isLocal ? btn('bookaudio',icon('Volume2',17)+'<span>整本语音</span>', 'ghost bookAudioBtn','整本语音') : ''}
  ${btn('practice', icon('Headphones',17)+'<span>家长预习</span>','ghost','家长预习')}
  ${btn('outline', icon('BookOpenText', 18) + '<span>全书导读</span>', 'ghost', '全书导读')}
  ${btn('read', icon('Play', 16) + '开始陪读', 'primary start')}</div></section>`
@@ -479,6 +480,8 @@ function updatePlay() {
     if (svg) svg.innerHTML = glyphs[speakId === id ? 'Pause' : 'Volume2'] || ''
   })
   if (panel === 'practice') updatePracticeAudio()
+  if (panel === 'bookAudio') updateBookPlay()
+  if (!speakId) highlightSpokenLine()
 }
 
 function detectTextLang(text, fallback = 'en-US') {
@@ -506,82 +509,6 @@ function onSpeechComplete(finishedId) {
   }
 }
 
-async function speak(id, customText = null, customLang = null, rate = state.speed) {
-  const prev = speakId
-  stopSound()
-  if (prev === id) return
-  const p = page()
-  const text =
-    customText != null
-      ? customText
-      : id === 'all'
-        ? [p.line, view === 'read' ? p.bridge : ''].filter(Boolean).join('\n')
-        : id.startsWith('detail')
-          ? p.details[+id.slice(6)]?.[1]
-          : p[id]
-  if (!text?.trim()) return notice('先为这一页写一段讲稿')
-
-  const defaultLang = id === 'original' && book.lang === '中文' ? 'zh-CN' : 'en-US'
-  const lang = customLang || detectTextLang(text, defaultLang)
-  speakId = id
-  updatePlay()
-
-  // 优先走已配置的高拟真服务端 TTS（自动命中本地书库 MP3 缓存）
-  if (ttsState.provider !== 'system') {
-    const ac = new AbortController()
-    ttsAbort = ac
-    try {
-      const blob = await requestServerTTS(text, lang, rate, book?.id || '', ac.signal)
-      if (ac.signal.aborted || speakId !== id) return
-      audioUrl = URL.createObjectURL(blob)
-      audioEl = new Audio(audioUrl)
-      audioEl.onended = () => onSpeechComplete(id)
-      audioEl.onerror = () => {
-        if (ac.signal.aborted || speakId !== id) return
-        stopSound()
-        notice('音频无法播放，正在使用设备语音')
-        speakOnDevice(id, text, lang, rate)
-      }
-      await audioEl.play()
-      return
-    } catch (err) {
-      if (ac.signal.aborted) return
-      stopSound()
-      notice((err.message || '高拟真语音暂不可用') + '，正在使用设备语音')
-    } finally {
-      if (ttsAbort === ac) ttsAbort = null
-    }
-  }
-  speakOnDevice(id, text, lang, rate)
-}
-
-function speakOnDevice(id, text, lang, rate) {
-  if (!window.speechSynthesis) {
-    speakId = ''
-    updatePlay()
-    return notice('当前浏览器不支持语音朗读')
-  }
-  speakId = id
-  updatePlay()
-  utter = new SpeechSynthesisUtterance(text)
-  const chosenVoice = pickBestSystemVoice(lang)
-  if (chosenVoice) {
-    utter.voice = chosenVoice
-    utter.lang = chosenVoice.lang
-  } else {
-    utter.lang = lang
-  }
-  utter.rate = +rate || 0.87
-  utter.onend = () => onSpeechComplete(id)
-  utter.onerror = () => {
-    speakId = ''
-    utter = null
-    updatePlay()
-    notice('朗读暂不可用，请检查设备语音设置')
-  }
-  speechSynthesis.speak(utter)
-}
-
 function closeModal(force = false) {
   if (!force) {
     if ($('#dialogform')?.inert || switchingShelf) return notice('正在保存，请稍候。')
@@ -607,7 +534,15 @@ function closeModal(force = false) {
     }
   }
   if (panel === 'practice') endPractice()
-  if (panel === 'settings') testController?.abort()
+  if (panel === 'settings') {
+    testController?.abort()
+    speechPaneCleanup?.()
+    speechPaneCleanup = null
+  }
+  if (panel === 'bookAudio') {
+    stopBookAudio?.()
+    stopBookAudio = null
+  }
   if (panel === 'preview') {
     preview = null
     refreshJobBadge()
@@ -1259,6 +1194,10 @@ async function refreshCompanion() {
     const r = await fetch('/api/shelf/changes')
     if (!r.ok) throw Error('请重新连接电脑端书库')
     const latest = await r.json()
+    if (latest.speechRevision && latest.speechRevision !== ttsState.revision) {
+      const voice = await fetch('/api/tts/status')
+      if (voice.ok && canRefreshShelf()) ttsState = { ...ttsState, ...(await voice.json()) }
+    }
     if (!provider.isLocal && $('.lanChip span')) $('.lanChip span').textContent = '陪读同步中'
     if (latest.shelfId === scope && latest.version === revision) return
     const data = await readShelf()
@@ -1318,6 +1257,12 @@ function go(i) {
   setPage(i)
   render(view === 'read')
   if (view === 'work' && variant === 'A' && window.scrollY > 120) window.scrollTo({ top: 0 })
+}
+
+function startReading() {
+  view = 'read'
+  readMore = ''
+  render(true)
 }
 
 function openBook(b) {
@@ -1684,9 +1629,7 @@ document.addEventListener('click', async (e) => {
       refreshJobBadge()
       break
     case 'read':
-      view = 'read'
-      readMore = ''
-      render(true)
+      startReading()
       break
     case 'exit':
       view = 'work'
@@ -1792,6 +1735,9 @@ document.addEventListener('click', async (e) => {
         render()
       }
       break
+    case 'bookaudio':
+      await openBookAudio()
+      break
     case 'settings':
       settings(v || 'model')
       break
@@ -1815,7 +1761,7 @@ document.addEventListener('click', async (e) => {
       speak(v)
       break
     case 'speakline':
-      speak(v, b.dataset.text || '', null, v.startsWith('missed') ? .65 : state.speed)
+      speak(v, b.dataset.text || '', b.dataset.lang || null, v.startsWith('missed') ? .65 : state.speed)
       break
     case 'edit':
       if (v) setPage(i)

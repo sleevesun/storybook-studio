@@ -1,0 +1,84 @@
+/* 跟随工作台配色，试听与正式播放共用操作反馈。 */
+.voiceEditor,.voicePair,#ttsConfigArea,.narration,.voiceOverview,#voiceInstaller {
+  display:grid; gap:14px; min-width:0
+}
+.voicePair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.voicePair > *, .voiceEditor .field { margin:0; min-width:0 }
+.voicePair input:not([hidden]) + *, .voicePair label + input:not([hidden]) { margin-top:6px }
+#ttsConfigArea:empty, .voiceEditor [hidden] { display:none }
+.voiceEditor .sub, .voiceOverview small,.narrationTop small { margin:0; line-height:1.6; font-size:13px; color:var(--muted) }
+#voiceNote { margin-top:-8px }
+.voiceAppearance { padding-top:16px; border-top:1px solid var(--line) }
+.voiceModes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px }
+.voiceModes button { background:var(--bg); color:var(--dim); font-size:14px; padding:8px 2px; border:1px solid transparent; border-radius:10px }
+.voiceModes button[aria-pressed=true] { color:var(--strong); background:var(--soft); border-color:color-mix(in srgb,var(--accent) 40%,transparent); font-weight:600 }
+.voiceFooter,.narrationTop,.narrationPages { display:flex; align-items:center; gap:10px; min-width:0 }
+.voiceFooter .primary,.narrationTop button,.voiceOverview .row span { margin-left:auto }
+.voiceFooter .chip { min-height:40px; padding:0 12px }
+.voiceFooter .playing,.unitVoice:hover,.unitVoice.playing,.audioSentence .playing { color:var(--strong); background:var(--soft) }
+.voiceEditor button:disabled,.narration button:disabled { opacity:.55; cursor:default }
+.narrationTop > div { min-width:0 }
+.narrationTop strong { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:17px; margin-bottom:3px }
+.narrationTop button { flex-shrink:0 }
+#voiceInstaller,.voiceOverview { padding:14px 16px; background:var(--bg); border:1px solid var(--line); border-radius:14px; gap:10px }
+#voiceInstaller { grid-template-columns:minmax(0,1fr) auto; align-items:center; font-size:13px; color:var(--dim) }
+#voiceInstaller progress { margin-top:8px }
+.narration progress,#voiceInstaller progress {
+  appearance:none; display:block; width:100%; height:6px; border:0; border-radius:10px;
+  overflow:hidden; accent-color:var(--accent); background:var(--line)
+}
+.narration progress::-webkit-progress-bar,#voiceInstaller progress::-webkit-progress-bar { background:var(--line) }
+.narration progress::-webkit-progress-value,#voiceInstaller progress::-webkit-progress-value { background:var(--accent); border-radius:10px }
+.voiceOverview .row span { color:var(--muted); font-size:13px }
+.voiceOverview label { display:flex; gap:8px; align-items:center; font-size:14px; cursor:pointer }
+.voiceOverview input[type=checkbox] { width:16px; height:16px; flex-shrink:0; margin:0; accent-color:var(--accent) }
+#audioMessage { font-size:13px; color:var(--dim); overflow-wrap:anywhere }
+#audioMessage:empty { display:none }
+#audioMessage.bad { color:var(--strong) }
+.narrationPages { justify-content:space-between }
+.narrationPages select { flex:1; min-width:0; font-weight:550; text-align:center }
+.narrationPages button { width:38px; height:38px; border-radius:12px; background:var(--hover) }
+#audioSentences { min-width:0 }
+.audioSentence { display:grid; grid-template-columns:51px minmax(0,1fr) 34px auto; align-items:center; gap:8px; padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; line-height:1.5 }
+.audioSentence [lang^=en] { font-family:var(--en); font-size:16px }
+.audioSentence .chip { min-height:32px; padding:0 10px; font-size:13px }
+.audioRole { display:flex; gap:4px; align-items:center; color:var(--muted); font-size:12px }
+.audioRole.done { color:var(--strong) }
+.unitVoice { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; min-height:28px; padding:0; border-radius:50%; color:inherit; vertical-align:middle; margin-left:4px; flex-shrink:0 }
+.parentCue > .unitVoice { float:right }
+.spokenTranslation { display:flex; align-items:baseline; gap:2px; color:var(--muted) }
+.spokenTranslation .translation { margin:0; min-width:0 }
+.spokenTranslation .unitVoice { align-self:center }
+@container bookbar (max-width:1190px) {
+  .actions .bookAudioBtn span { display:none }
+  .actions .bookAudioBtn { padding-inline:10px }
+}
+@container bookbar (max-width:1090px) {
+  .actions .ghost:not(.prepareBtn) span { display:none }
+  .actions .ghost:not(.prepareBtn) { padding-inline:10px }
+}
+@media (max-width:600px) {
+  .voiceEditor { gap:12px }
+  .voicePair { gap:8px }
+  .voicePair select,.voicePair input { padding-inline:7px; font-size:14px }
+  .voiceModes { gap:4px }
+  .voiceModes button { font-size:13px }
+  .voiceFooter { flex-wrap:wrap; gap:8px }
+  .voiceFooter .chip { flex:1; padding:0 4px }
+  .voiceFooter .primary { flex-basis:100% }
+  .audioSentence { grid-template-columns:minmax(0,1fr) 34px auto; gap:4px }
+  .audioRole { grid-column:1/-1 }
+  .narrationPages select { font-size:14px }
+}
+@media (max-width:470px) {
+  .bar:has(.bookAudioBtn) .nameRow { flex-basis:100% }
+  .bar:has(.bookAudioBtn) .actions { width:100%; justify-content:space-between; flex-wrap:wrap }
+  .voiceModes { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .voiceModes button,.unitVoice,.narration button,.voiceFooter button { transition:background-color .15s ease,color .15s ease,transform .15s ease }
+  .voiceModes button:active,.unitVoice:active,.narration button:active,.voiceFooter button:active { transform:scale(.97) }
+}
+
+.guidedLines .currentNarration,
+.turnCue button.currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }

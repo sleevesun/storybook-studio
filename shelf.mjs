@@ -212,6 +212,8 @@ export function createShelf(options = {}) {
         data.tts && typeof data.tts === 'object' && !Array.isArray(data.tts)
           ? {
               provider: typeof data.tts.provider === 'string' ? data.tts.provider : 'system',
+              style: typeof data.tts.style === 'string' ? data.tts.style : 'natural',
+              voiceZh: typeof data.tts.voiceZh === 'string' ? data.tts.voiceZh : '',
               voice: typeof data.tts.voice === 'string' ? data.tts.voice : '',
               region: typeof data.tts.region === 'string' ? data.tts.region : '',
               model: typeof data.tts.model === 'string' ? data.tts.model : '',
@@ -570,29 +572,39 @@ export function createShelf(options = {}) {
     return target
   }
 
-  function audioKey({ provider, voice, model, endpoint, region }, speed, text, lang) {
+  function audioKey({ provider, voice, model, endpoint, region, style }, speed, text, lang, unit = '') {
+    // Retain the previous hash for ordinary playback and existing cached books.
+    const fields = [provider, model, endpoint, region, voice, lang, Number(speed || 1), text]
+    if (style && style !== 'natural') fields.push('style=' + style)
+    if (unit) fields.push('unit=' + unit)
     return createHash('sha256')
-      .update([provider, model, endpoint, region, voice, lang, Number(speed || 1), text].join('\0'))
+      .update(fields.join('\0'))
       .digest('hex')
       .slice(0, 24)
   }
 
-  async function readAudioCache(bookId, key) {
-    if (!/^[a-f0-9]{16,64}$/.test(key)) return null
-    const dir = await ensureShelf()
+  function audioFile(dir, bookId, key) {
+    if (!/^[a-f0-9]{16,64}$/.test(key)) throw new ShelfError('无效的语音标识。')
     const base = validBookId(bookId) ? join(dir, bookId, 'audio') : join(dir, '_audio')
-    const file = join(base, key + '.mp3')
-    if (!inside(dir, file) || !(await exists(file))) return null
-    return readFile(file)
+    return join(base,key + '.mp3')
+  }
+
+  async function hasAudioCache(bookId, key) {
+    const file = audioFile(await ensureShelf(), bookId, key)
+    return stat(file).then(info => info.isFile() && info.size > 0, () => false)
+  }
+
+  async function readAudioCache(bookId, key) {
+    const file = audioFile(await ensureShelf(), bookId, key)
+    return readFile(file).catch(e => {
+      if (e.code === 'ENOENT') return null
+      throw e
+    })
   }
 
   async function writeAudioCache(bookId, key, buffer) {
-    if (!/^[a-f0-9]{16,64}$/.test(key) || !Buffer.isBuffer(buffer) || !buffer.length) return
-    const dir = await ensureShelf()
-    const base = validBookId(bookId) ? join(dir, bookId, 'audio') : join(dir, '_audio')
-    const file = join(base, key + '.mp3')
-    if (!inside(dir, file)) return
-    await atomicWrite(file, buffer)
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw new ShelfError('没有可保存的朗读音频。')
+    await atomicWrite(audioFile(await ensureShelf(),bookId,key),buffer)
   }
 
   return {
@@ -617,6 +629,7 @@ export function createShelf(options = {}) {
       return switchShelfDir(path, mode)
     }),
     audioKey,
+    hasAudioCache,
     readAudioCache,
     writeAudioCache: (id, key, audio, expected) => serial(() => {
       checkScope(expected)

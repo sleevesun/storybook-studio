@@ -1,0 +1,18 @@
+{
+  "darwin-x64": {
+    "url": "https://files.pythonhosted.org/packages/f0/4c/5098a21ff28c88b969f0ca9150f44148cfe5e6c9388af422a176c505c6d9/uv-0.11.5-py3-none-macosx_10_12_x86_64.whl",
+    "sha256": "f92fd58727bcf12615e4322006a0590f4375fced6529052e7c13a81f4636846c"
+  },
+  "darwin-arm64": {
+    "url": "https://files.pythonhosted.org/packages/60/d9/1d890e98be779e06cc4c7c2576ff1722a20d31c3b50f772c6add9ad2c3b4/uv-0.11.5-py3-none-macosx_11_0_arm64.whl",
+    "sha256": "1e34d016099248ec2be4e890a71c05a225ab256ba815571eff60bbbf709410e2"
+  },
+  "win32-x64": {
+    "url": "https://files.pythonhosted.org/packages/00/d6/f49e3a48347cadffc5be673c91aa81c411fd67708f1488f87865558f75ee/uv-0.11.5-py3-none-win_amd64.whl",
+    "sha256": "d0c0bc72f40daffe52d4479027bc37e80ed573f3ded59c5b1acd550a78ac8ebb"
+  },
+  "win32-arm64": {
+    "url": "https://files.pythonhosted.org/packages/1b/42/0026690d18aebbdc8b4b72f884555e2349e99822115f5938d283044e12f3/uv-0.11.5-py3-none-win_arm64.whl",
+    "sha256": "b6a32bf1221cb5d25a7a3c4b4e49f3291d04574b6c2f22d11707294737db722d"
+  }
+}

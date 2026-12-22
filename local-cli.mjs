@@ -357,7 +357,7 @@ async function acpMode(req, c, exe, dir) {
     const init = await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'storybook-studio', version: '1.2.0' },
+      clientInfo: { name: 'storybook-studio', version: '1.3.0' },
     })
     if (init.agentCapabilities?.promptCapabilities?.image !== true)
       throw new ServiceError(tools[id].name + ' 未提供直接图片输入，请更新工具或使用视觉 API。', 'vision')

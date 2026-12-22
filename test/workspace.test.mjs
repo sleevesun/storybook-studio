@@ -328,6 +328,94 @@ test('Edge 异步返回英语音色时刷新已打开的选择框，保留用户
   assert.doesNotThrow(() => speech.onvoiceschanged())
 })
 
+test('无密钥时保留旧版整页录音，新版逐句连读预取可中止，单句和整本使用同一标识', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  await run(`
+    const loads = []
+    globalThis.Audio = class { pause() {} async play() {} }
+    provider.isLocal = true
+    ttsState = { provider: 'azure', requiresKey: true, ready: false }
+    state.edits[pageKey()] = {text:'Hello.\\nGood morning!', bridge:'Ready?'}
+    view = 'read'
+    speechRequest = async () => ({json: async () => ({found:[true,false,false,false]})})
+    requestServerTTS = async (text, lang, rate, id, signal, options) => {
+      loads.push({text,unit:options.unit,signal,rate,id})
+      return new Blob(['test'])
+    }
+    speak('all')
+  `)
+  assert.equal(run('loads.length'), 1)
+  assert.equal(run('loads[0].text'), 'Hello.\nGood morning!\nReady?')
+  await run("stopSound(); ttsState.ready = true; speak('all')")
+  assert.equal(run('loads.length'), 3)
+  assert.equal(run('loads[1].unit'), run("speechUnit('rline0')"))
+  assert.equal(run('loads[2].unit'), run("speechUnit('wline1')"))
+  assert.equal(run('loads[2].signal.aborted'), false)
+  run('stopSound()')
+  assert.equal(run('loads[2].signal.aborted'), true)
+  assert.equal(run('audioUrl'), '')
+  await run("openPractice('learn', 1); trainingAction('slow')")
+  assert.equal(run('loads[3].unit'), run("speechUnit('rline1')"))
+  assert.equal(run('loads[3].id'), 'local-101')
+  assert.equal(run('loads[3].rate'), run('state.speed'))
+  assert.equal(run('audioEl.playbackRate'), run('.65 / state.speed'))
+  run('stopSound()')
+})
+
+test('中英混排的讲稿在预习与慢听时沿用整本生成的语言、书页和句子', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  await run(`
+    state.edits[pageKey()] = {text:'Look! 快看红袜子！'}
+    const row = narrationPage(idx, book)[0]
+    const training = []
+    speak = (id, text, lang, rate, source) => training.push({text, lang, ...source})
+    openPractice('learn', 0)
+    trainingAction('play')
+    trainingAction('slow')
+  `)
+  assert.equal(run('row.lang'), 'zh-CN')
+  assert.equal(run('training.length'), 2)
+  assert.ok(run('training.every(v => v.lang === row.lang && v.unit === row.unit && v.text === row.text && v.bookId === book.id)'))
+  run('closeModal(true)')
+})
+
+test('单句重做期间切页后只保存，留在原页才自动试听', async t => {
+  const { client } = await workspace(t)
+  const { run, elements } = await client()
+  const make = { dataset: { audioMake: '0' } }
+  for (const name of ['startAudio','voiceNotes','audioPage','voiceProgress','voiceCount','voiceTime',
+    'audioPrev','audioNext','voiceCost','audioMessage','audioSentences']) {
+    elements['#' + name] = { classList: { toggle() {} }, querySelectorAll: s => s === '[data-audio-make]' ? [make] : [] }
+  }
+  await run(`
+    const replays = []
+    let complete
+    speak = async id => replays.push(id)
+    speechRequest = (route, data) => route === '/check'
+      ? Promise.resolve({ json: async () => ({ found: data.items.map(() => true) }) })
+      : new Promise(resolve => { complete = resolve })
+    ttsState = {provider:'qwen',name:'千问'}
+    openBookAudio()
+  `)
+  for (const roundtrip of [false, true]) {
+    const pending = make.onclick()
+    elements['#audioNext'].onclick()
+    if (roundtrip) elements['#audioPrev'].onclick()
+    run('complete()')
+    await pending
+    assert.equal(run('replays.length'), 0)
+    assert.match(elements['#audioMessage'].textContent, /已保存第 1 页/)
+    if (!roundtrip) elements['#audioPrev'].onclick()
+  }
+  const retry = make.onclick()
+  run('complete()')
+  await retry
+  assert.equal(run('replays.length'), 1)
+  run('closeModal(true)')
+})
+
 test('音频损坏时只回退一次设备朗读，主动停止不会误播', async (t) => {
   const { client } = await workspace(t)
   const { run } = await client()

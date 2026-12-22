@@ -78,7 +78,7 @@ function drawPractice() {
     '<div class="practiceSource">'+esc(b?.name || c.bookName)+(i>=0?' · 第 '+(i+1)+' 页':c.pageId?' · 原页已移除':' · 生活表达') +
     (i>=0 ? button('source','回到书页','textLink'):'')+'</div>' +
     '<div class="practiceCard">'+(hidden?'<p class="targetPhrase">'+esc(c.zh)+'</p>'+button('reveal','看看英文','primary'):
-      '<p lang="en" class="targetPhrase">'+esc(c.text)+'</p>'+translated(c.text,c.zh) +
+      '<p lang="'+detectTextLang(c.text)+'" class="targetPhrase">'+esc(c.text)+'</p>'+translated(c.text,c.zh) +
       (c.use?'<p class="parentCue">'+esc(c.use)+'</p>':'') +
       (c.easy && c.easy!==c.text ? '<div class="easyLine">也可以说 '+lineAction('easyPractice',c.easy,c.easy)+'</div>':''))+
     '<div class="row wrapRow">'+button('play',icon('Volume2',16)+'听示范')+button('slow','慢速') +
@@ -135,8 +135,15 @@ async function trainingAction(action) {
   if (action==='prev' || action==='next') return selectCard(s.at+(action==='next'?1:-1))
   if (recording?.busy) return notice('请先结束跟读，或切换到其他句子。')
   recording?.player?.pause()
-  if (action === 'play' || action === 'slow')
-    return speak('practice'+action,c.text,'en-US',action==='slow'?0.65:state.parentLevel===0?Math.min(.85,state.speed):state.speed)
+  if (action === 'play' || action === 'slow') {
+    const {b,i} = cardLocation(c)
+    const role = Number.isInteger(c.slot) ? 'line'+c.slot : c.slot
+    const row = i < 0 ? null : narrationPage(i,b).find(r=>r.text === c.text && (!role || r.role === role))
+    const speed = action==='slow' ? .65 : state.parentLevel===0 ? Math.min(.85,state.speed) : state.speed
+    return speak('practice'+action,c.text,row?.lang || detectTextLang(c.text),speed,{
+      unit:row?.unit,bookId:b?.id || '',recordedRate:state.speed,
+    })
+  }
   releaseRecording()
   if (action === 'favorites') return openPractice('favorites')
   if (action === 'source') {

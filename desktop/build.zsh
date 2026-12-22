@@ -42,6 +42,8 @@ cp "$node_bin" "$mac/node"
 cp "$node_license" "$res/Node-LICENSE"
 cp ./*.mjs "$res/"
 cp -R public "$res/"
+mkdir "$res/speech"
+cp speech/*.{mjs,py,json} "$res/speech/"
 swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 desktop/main.swift desktop/SpeechPractice.swift -o "$mac/Reader"
 swift desktop/icon.swift "$stage/icon.png"
 for n in 16 32 128 256 512; do

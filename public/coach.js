@@ -27,7 +27,7 @@ const translated = (text,zh) => stateTools.translationFor(text,zh) ? '<small cla
 function parentCue(p) {
   const c = p.coach
   if (!c) return ''
-  return '<div class="parentCue">' + (c.scene ? '<b>' + esc(c.scene) + '</b>' : '') + esc(c.how) + '</div>'
+  return '<div class="parentCue">' + unitButton('how',c.how,'听中文讲法') + (c.scene ? '<b>' + esc(c.scene) + '</b>' : '') + esc(c.how) + '</div>'
 }
 function rereadCue(p) {
   const stage = stateTools.readStage(state,book.id)
@@ -73,7 +73,8 @@ function guidedLines(p, reading = false, mode = currentHelp()) {
       return '<div class="phraseRow"><div>' +
         btn('speakline:'+key,english(t),lineClass + (speakId === key ? ' speakingLine':''),'点击朗读这一句',
           'lang="'+detectTextLang(t)+'" data-text="'+esc(t)+'"') +
-        (show ? translated(t,row?.zh) : '') + '</div>' +
+        (show && stateTools.translationFor(t,row?.zh) ? '<div class="spokenTranslation">' +
+          translated(t,row.zh) + unitButton('zh'+i,row.zh,'听中文释义') + '</div>' : '') + '</div>' +
         (learn ? ib('learn:'+i,'Headphones','单句释义、简易说法与跟读',17,'phraseLearn') : '') + '</div>'
     }).join('') + '</div>'
 }
@@ -104,7 +105,7 @@ function bridgeBox(p, mode = currentHelp()) {
   if (mode === 'cue' || (!p.bridge && !(p.hint && mode === 'full'))) return ''
   if (mode === 'plain') return p.bridge ? '<p class="bridge">'+esc(p.bridge)+'</p>' : ''
   return '<div class="hint turnCue"><h3>'+icon('Lightbulb',16)+(idx === book.pages.length-1 ? '读完以后' : '翻页前')+'</h3>' +
-    (p.hint && mode === 'full' ? '<div>'+esc(p.hint)+'</div>':'') +
+    (p.hint && mode === 'full' ? '<div>'+esc(p.hint)+unitButton('hint',p.hint,'听家长提示')+'</div>':'') +
     (p.bridge ? '<div class="questionRow"><div><p lang="'+detectTextLang(p.bridge)+'">'+esc(p.bridge)+'</p>'+
       translated(p.bridge,p.coach?.bridgeZh)+'</div>'+phraseActions('bridge',p.bridge)+'</div>' : '') + '</div>'
 }
