@@ -1,9 +1,8 @@
+import { serviceFailure } from './model-errors.mjs'
 import { apis, tools, ServiceError, modelPattern } from './catalog.mjs'
 import { localModel, requestText, jsonResult } from './local-cli.mjs'
+import { safeEndpoint, localEndpoint } from './endpoints.mjs'
 export { ServiceError }
-
-const isLocalHost = (hostname) =>
-  hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]'
 
 export function configuration(data, current = {}) {
   const id = data.provider
@@ -22,16 +21,10 @@ export function configuration(data, current = {}) {
     } catch {
       throw new ServiceError('请输入兼容接口的完整地址，例如 https://…/v1/chat/completions 或 http://127.0.0.1:…/v1/chat/completions。')
     }
-    localCustom = isLocalHost(url.hostname)
-    if (
-      (!localCustom && url.protocol !== 'https:') ||
-      (localCustom && !['http:', 'https:'].includes(url.protocol)) ||
-      url.username ||
-      url.password ||
-      url.hash
-    ) {
-      throw new ServiceError('远程接口请使用 HTTPS，本机代理支持 HTTP，且不要在地址中填写密钥。')
+    if (!safeEndpoint(url.href)) {
+      throw new ServiceError('远程接口请使用 HTTPS。地址只支持 api-version 版本参数，密钥请填入 API Key 栏。')
     }
+    localCustom = localEndpoint(url.href)
     if (/\/v1\/?$/i.test(url.pathname)) {
       url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions'
     }
@@ -43,10 +36,10 @@ export function configuration(data, current = {}) {
   const key =
     data.key || (id === current.provider && endpoint === current.endpoint ? current.key : null)
   if (!localCustom && (typeof key !== 'string' || !/^\S{8,512}$/.test(key))) {
-    throw new ServiceError('请填写所选服务的 API Key。')
+    throw new ServiceError('请填写所选服务的 API Key。', 'account')
   }
   if (localCustom && key && (typeof key !== 'string' || !/^\S{1,512}$/.test(key))) {
-    throw new ServiceError('API Key 格式不正确。')
+    throw new ServiceError('API Key 格式不正确。', 'account')
   }
   return { provider: id, model, endpoint, key: key || '' }
 }
@@ -79,7 +72,8 @@ function extractTextContent(content) {
   return ''
 }
 
-async function send(url, body, headers, signal, service = '模型服务') {
+async function send(url, body, headers, signal, id) {
+  const service = apis[id]?.name || tools[id]?.name || '模型服务'
   let res
   try {
     res = await fetch(url, {
@@ -94,28 +88,40 @@ async function send(url, body, headers, signal, service = '模型服务') {
     throw new ServiceError(
       url.startsWith('http://127.0.0.1:11434')
         ? '请启动 Ollama 并下载视觉模型。'
-        : '连接失败，请检查网络和服务地址。',
+        : '连接失败，请检查网络和服务地址。', 'tool',
     )
   }
-  if (!res.ok) {
-    await res.body?.cancel?.()
-    const message =
-      res.status === 401
-        ? 'API Key 无效或已过期。'
-        : res.status === 403
-          ? '账号没有使用该模型的权限。'
-          : res.status === 404
-            ? '接口地址或模型 ID 不存在。'
-            : res.status === 413
-              ? '图片太大，请减少图片数量或压缩图片。'
-              : res.status === 429
-                ? '调用过于频繁或额度不足。'
-                : res.status >= 500
-                  ? '服务暂时不可用，请稍后重试。'
-                  : '请求参数或图片格式不被服务接受。'
-    throw new ServiceError(service + ' 返回 ' + res.status + '。' + message)
+  let raw
+  try {
+    raw = await res.text()
+  } catch {
+    signal.throwIfAborted()
+    throw new ServiceError(service + ' 连接中断，请检查网络后重试。', 'tool')
   }
-  return res.json()
+  if (!res.ok) {
+    const explicit = serviceFailure(id, raw)
+    if (explicit && /停用/.test(explicit.message)) throw explicit
+    if (explicit?.stage === 'vision' && res.status === 400) throw explicit
+    const message = {
+      401: 'API Key 无效或已过期。',
+      402: '账号额度不足，请检查当前服务的用量。',
+      403: '账号没有使用该模型的权限。',
+      404: '接口地址或模型 ID 不存在。',
+      413: '图片太大，请减少图片数量或压缩图片。',
+      429: '调用过于频繁或额度不足。',
+    }[res.status] || (res.status >= 500 ? '服务暂时不可用，请稍后重试。' : '请求参数或图片格式不被服务接受。')
+    const stage = [401, 402, 403, 404, 429].includes(res.status) ? 'account' : res.status === 413 ? 'vision' : 'tool'
+    throw new ServiceError(service + ' 返回 ' + res.status + '。' + message, stage)
+  }
+  let data
+  try { data = JSON.parse(raw) } catch {
+    throw serviceFailure(id, raw) || new ServiceError(service + ' 没有返回有效的 JSON，请检查接口地址和响应格式。', 'tool')
+  }
+  if (!data || typeof data !== 'object' || data.error || data.type === 'error') {
+    throw serviceFailure(id, JSON.stringify(data?.error ?? data)) ||
+      new ServiceError(service + ' 返回错误，请检查接口地址、模型名称和服务状态。', 'tool')
+  }
+  return data
 }
 
 export async function openAIModel(req, config) {
@@ -129,11 +135,11 @@ export async function openAIModel(req, config) {
     },
     { Authorization: 'Bearer ' + config.key },
     req.signal,
-    apis.openai.name,
+    'openai',
   )
   const result = data.output?.flatMap((m) => m.content || []).find((c) => c.type === 'output_text')
   if (!result?.text || data.status !== 'completed') throw new ServiceError('模型未返回完整讲稿，请重试。')
-  return jsonResult(result.text)
+  return jsonResult(result.text, 'openai')
 }
 
 export async function apiModel(req, config) {
@@ -153,9 +159,9 @@ export async function apiModel(req, config) {
       body,
       { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
       req.signal,
-      apis.anthropic.name,
+      'anthropic',
     )
-    return jsonResult(data.content?.find((v) => v.type === 'text')?.text)
+    return jsonResult(data.content?.find((v) => v.type === 'text')?.text, provider)
   }
   if (format === 'ark') {
     const data = await send(
@@ -163,9 +169,9 @@ export async function apiModel(req, config) {
       { model, input: messages({ ...req, prompt }), store: false },
       headers,
       req.signal,
-      apis.ark.name,
+      'ark',
     )
-    return jsonResult(data.output?.flatMap((m) => m.content || []).find((c) => c.type === 'output_text')?.text)
+    return jsonResult(data.output?.flatMap((m) => m.content || []).find((c) => c.type === 'output_text')?.text, provider)
   }
   const content = [
     ...req.images.map((b) => ({ type: 'image_url', image_url: { url: uri(b) } })),
@@ -177,17 +183,17 @@ export async function apiModel(req, config) {
     body,
     headers,
     req.signal,
-    apis[provider]?.name || '自定义模型服务',
+    provider,
   )
-  return jsonResult(extractTextContent(data.choices?.[0]?.message?.content))
+  return jsonResult(extractTextContent(data.choices?.[0]?.message?.content), provider)
 }
 
 export async function modelRequest(req, config) {
   if (config.provider === 'ollama') {
     const endpoint = 'http://127.0.0.1:11434/api/'
-    const info = await send(endpoint + 'show', { model: config.model }, {}, req.signal, 'Ollama')
+    const info = await send(endpoint + 'show', { model: config.model }, {}, req.signal, 'ollama')
     if (info.remote_host || !info.capabilities?.includes('vision')) {
-      throw new ServiceError('请选择已下载到本机、支持视觉的 Ollama 模型。')
+      throw new ServiceError('请选择已下载到本机、支持视觉的 Ollama 模型。', 'vision')
     }
     const response = await send(
       endpoint + 'chat',
@@ -199,9 +205,9 @@ export async function modelRequest(req, config) {
       },
       {},
       req.signal,
-      'Ollama',
+      'ollama',
     )
-    return jsonResult(response.message?.content)
+    return jsonResult(response.message?.content, 'ollama')
   }
   return Object.hasOwn(tools, config.provider) ? localModel(req, config) : apiModel(req, config)
 }

@@ -3,9 +3,10 @@ import WebKit
 import Foundation
 import UniformTypeIdentifiers
 
-// 轻量原生桥：仅向页面提供系统文件夹选择器；书库、图片与配置由本机 Node 服务统一跨平台管理。
+// 原生桥仅为当前本机窗口提供系统选目录、打印与离线英语听辨。
 final class ShelfBridge: NSObject, WKScriptMessageHandlerWithReply {
     var origin: URL!
+    let speech = SpeechPractice()
 
     func userContentController(
         _ userContentController: WKUserContentController,
@@ -14,11 +15,46 @@ final class ShelfBridge: NSObject, WKScriptMessageHandlerWithReply {
     ) {
         guard message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url,
+              url.scheme == origin.scheme,
               url.host == origin.host,
               url.port == origin.port,
               let args = message.body as? [String: Any],
               let op = args["op"] as? String else {
             replyHandler(nil, "无法读取请求")
+            return
+        }
+        if op == "recognizeSpeech", let pcm = args["pcm"] as? String {
+            speech.recognize(pcm, replyHandler: replyHandler)
+            return
+        }
+        if op == "cancelSpeech" {
+            speech.cancel()
+            replyHandler(true, nil)
+            return
+        }
+        if op == "saveSheet", let text = args["text"] as? String, let title = args["title"] as? String,
+           let window = message.webView?.window {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = title.replacingOccurrences(of: "/", with: "／") + "-共读小抄.md"
+            panel.beginSheetModal(for: window) { result in
+                guard result == .OK, let url = panel.url else { replyHandler(false, nil); return }
+                do {
+                    try text.write(to: url, atomically: true, encoding: .utf8)
+                    replyHandler(true, nil)
+                } catch {
+                    replyHandler(nil, "共读小抄未能保存")
+                }
+            }
+            return
+        }
+        if op == "printSheet", let web = message.webView, let window = web.window {
+            let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+            info.horizontalPagination = .fit
+            info.isVerticallyCentered = false
+            let printJob = web.printOperation(with: info)
+            printJob.view?.frame = web.bounds
+            printJob.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+            replyHandler(true, nil)
             return
         }
         if op == "pickFolder" {
@@ -39,7 +75,7 @@ final class ShelfBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
-final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private var window: NSWindow!
     private var web: WKWebView!
     private let backend = Process()
@@ -48,6 +84,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     private let stderrPipe = Pipe()
     private let bridge = ShelfBridge()
     private var closing = false
+    private var checkingExit = false
     private var logHandle: FileHandle?
 
     private func openLogFile() {
@@ -125,7 +162,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                     "PATH", "HOME", "LANG", "USER", "TMPDIR", "LOGNAME", "LC_ALL",
                     "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                     "NPM_CONFIG_USERCONFIG", "CODEBUDDY_HOME", "CODEBUDDY_CONFIG_DIR",
-                    "QODER_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR",
+                    "QODER_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CONFIG_DIR",
                     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
                     "https_proxy", "http_proxy", "no_proxy",
                     "ALL_PROXY", "all_proxy", "WSS_PROXY", "wss_proxy",
@@ -135,11 +172,11 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             env["STUDIO_DESKTOP"] = "yes"
             env["NODE_USE_ENV_PROXY"] = "1"
             if let legacyChoice = UserDefaults.standard.string(forKey: "service") {
-                env["STUDIO_CHOICE"] = legacyChoice
+                env["STUDIO_LEGACY_CHOICE"] = legacyChoice
             }
             if let legacyShelf = UserDefaults.standard.string(forKey: "shelf"),
                FileManager.default.fileExists(atPath: legacyShelf) {
-                env["STUDIO_SHELF_DIR"] = legacyShelf
+                env["STUDIO_LEGACY_SHELF"] = legacyShelf
             }
             env["PATH"] = backend.executableURL!.deletingLastPathComponent().path + ":" + (env["PATH"] ?? "/usr/bin:/bin")
             backend.environment = env
@@ -180,6 +217,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                 defer: false
             )
             window.title = "绘本搭子"
+            window.delegate = self
             window.minSize = NSSize(width: 640, height: 540)
             window.contentView = web
             window.center()
@@ -252,10 +290,41 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if closing { return true }
+        if !checkingExit { NSApp.terminate(nil) }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !closing, let web, backend.isRunning else { return .terminateNow }
+        if checkingExit { return .terminateLater }
+        checkingExit = true
+        // 关闭窗口和 ⌘Q 都必须先等本机服务确认最后一次写入。
+        web.callAsyncJavaScript(
+            "return typeof prepareForClose === 'function' ? await prepareForClose() : ''",
+            arguments: [:], in: nil, in: .page
+        ) { [weak self] result in
+            let warning = (try? result.get()) as? String ?? "未能确认保存结果，直接退出可能丢失修改。"
+            var quit = true
+            if !warning.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "仍有内容未保存"
+                alert.informativeText = warning
+                alert.addButton(withTitle: "返回工作台")
+                alert.addButton(withTitle: "仍然退出")
+                quit = alert.runModal() == .alertSecondButtonReturn
+            }
+            self?.closing = quit
+            self?.checkingExit = false
+            sender.reply(toApplicationShouldTerminate: quit)
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         closing = true
+        bridge.speech.cancel()
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
         try? keepAlive.fileHandleForWriting.close()

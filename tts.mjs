@@ -1,4 +1,5 @@
 import { ServiceError } from './catalog.mjs'
+import { safeEndpoint } from './endpoints.mjs'
 
 export const ttsProviders = {
   system: {
@@ -11,7 +12,7 @@ export const ttsProviders = {
   },
   azure: {
     id: 'azure',
-    name: '微软 Azure Speech（官方免费额度 50 万字/月）',
+    name: '微软 Azure Speech',
     requiresKey: true,
     models: ['neural'],
     voices: [
@@ -22,7 +23,7 @@ export const ttsProviders = {
       { id: 'en-GB-RyanNeural', label: 'Ryan · 英式温暖男声', lang: 'en-GB' },
       { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 中文自然女声', lang: 'zh-CN' },
     ],
-    note: '使用你自己的 Azure Speech 密钥与区域（如 eastasia / eastus），生成后自动缓存在本地书库，多设备复播不再重复计费。',
+    note: '填写 Azure Speech 密钥和所在区域。生成后自动缓存，播放已有缓存时无需再次合成。',
   },
   openai: {
     id: 'openai',
@@ -36,7 +37,7 @@ export const ttsProviders = {
       { id: 'sage', label: 'Sage · 沉稳自然', lang: 'en-US' },
       { id: 'alloy', label: 'Alloy · 中性标准', lang: 'en-US' },
     ],
-    note: '调用 OpenAI 官方语音接口并本地缓存 MP3，一本 14 页绘本仅需几分钱，重复陪读免费。',
+    note: '调用 OpenAI 语音接口并在书库中缓存 MP3。切换模型、语速或音色会重新合成。',
   },
   custom: {
     id: 'custom',
@@ -52,9 +53,6 @@ export const ttsProviders = {
     note: '支持本机开源语音（如 Kokoro-FastAPI http://127.0.0.1:8880/v1/audio/speech）或其他兼容接口，API Key 本地可选。',
   },
 }
-
-const isLocalHost = (hostname) =>
-  hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]'
 
 export function validateTTSConfig(data, current = {}) {
   const provider = String(data?.provider || 'system').trim()
@@ -97,12 +95,8 @@ export function validateTTSConfig(data, current = {}) {
   } catch {
     throw new ServiceError('请填写有效的语音接口地址，例如 http://127.0.0.1:8880/v1/audio/speech。')
   }
-  const local = isLocalHost(url.hostname)
-  if ((!local && url.protocol !== 'https:') || (local && !['http:', 'https:'].includes(url.protocol))) {
-    throw new ServiceError('远程语音接口必须使用 HTTPS，本机代理支持 HTTP。')
-  }
-  if (url.username || url.password || url.hash) {
-    throw new ServiceError('不要在接口地址中嵌入密钥。')
+  if (!safeEndpoint(url.href)) {
+    throw new ServiceError('远程语音接口请使用 HTTPS。地址只支持 api-version 版本参数，密钥请填入 API Key 栏。')
   }
   if (url.pathname.endsWith('/v1') || url.pathname.endsWith('/v1/')) {
     url.pathname = url.pathname.replace(/\/+$/, '') + '/audio/speech'

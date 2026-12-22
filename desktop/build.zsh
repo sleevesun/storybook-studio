@@ -22,7 +22,17 @@ else
 fi
 
 stage=$(mktemp -d "$cache/reader.XXXXXXXX")
-trap 'rm -rf "$stage"' EXIT
+target="dist/绘本搭子.app"
+installed=0
+cleanup_reader_stage() {
+  if [[ "$installed" == 0 && -e "$stage/previous" ]]; then
+    if [[ -e "$target" ]]; then mv "$target" "$stage/failed" || return 1; fi
+    mv "$stage/previous" "$target" || return 1
+    echo "构建未完成，已恢复原应用。" >&2
+  fi
+  rm -rf "$stage"
+}
+trap cleanup_reader_stage EXIT
 app="$stage/绘本搭子.app"
 mac="$app/Contents/MacOS"
 res="$app/Contents/Resources"
@@ -32,7 +42,7 @@ cp "$node_bin" "$mac/node"
 cp "$node_license" "$res/Node-LICENSE"
 cp ./*.mjs "$res/"
 cp -R public "$res/"
-swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 desktop/main.swift -o "$mac/Reader"
+swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 desktop/main.swift desktop/SpeechPractice.swift -o "$mac/Reader"
 swift desktop/icon.swift "$stage/icon.png"
 for n in 16 32 128 256 512; do
   for m in 1 2; do
@@ -46,8 +56,14 @@ xattr -cr "$app"
 codesign --verify "$mac/node" || codesign -s - "$mac/node"
 codesign -s - "$app"
 codesign --verify --deep --strict "$app"
-rm -rf dist/绘本搭子.app
-ditto --norsrc --noextattr --noacl "$app" dist/绘本搭子.app
 ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$stage/绘本搭子-macOS.zip"
+ditto -x -k "$stage/绘本搭子-macOS.zip" "$stage/check"
+codesign --verify --deep --strict "$stage/check/绘本搭子.app"
+if [[ -e "$target" ]]; then mv "$target" "$stage/previous"; fi
+ditto --norsrc --noextattr --noacl "$app" "$target"
+# 文稿同步目录会自动添加 FinderInfo。严格验证源包和解压包，再逐个比对本地副本。
+diff -qr "$stage/check/绘本搭子.app/Contents" "$target/Contents"
+codesign --verify --deep "$target"
 mv "$stage/绘本搭子-macOS.zip" dist/
-echo "已构建 dist/绘本搭子.app 和 dist/绘本搭子-macOS.zip，源应用包已通过 codesign 校验"
+installed=1
+echo "已构建 dist/绘本搭子.app 和 dist/绘本搭子-macOS.zip，应用内容与压缩包一致。"

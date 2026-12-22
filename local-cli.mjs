@@ -1,41 +1,25 @@
 import { spawn, execFile } from 'node:child_process'
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
-import { platform, tmpdir } from 'node:os'
+import { connect } from 'node:net'
+import { localEndpoint } from './endpoints.mjs'
+import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { tools, executable, ServiceError, safeEnv } from './catalog.mjs'
+import { tools, executable, ServiceError, safeEnv, claudeScope } from './catalog.mjs'
+import { failure, serviceFailure } from './model-errors.mjs'
 import { runtimeById } from './runtimes.mjs'
 
 const isWin = platform() === 'win32'
 
-function failure(id, text) {
-  const name = tools[id].name
-  if (/fetch failed|econnreset|etimedout|connection refused/i.test(text))
-    return new ServiceError(name + ' 连接模型失败，请检查网络或代理。')
-  if (/quota|usage limit|limit reached|429|余额|额度用完/i.test(text))
-    return new ServiceError(name + ' 额度不足或过于频繁，请稍后再试。')
-  if (id === 'buddy' && /authentication required|please use \/login|unauthorized|401/i.test(text))
-    return new ServiceError(
-      'CodeBuddy CLI 尚未登录。WorkBuddy 桌面端登录态不会自动传给 CLI，请在终端运行 codebuddy /login 后重新检测，或切换到 API Key。',
-    )
-  if (id === 'workbuddy-desktop')
-    return new ServiceError(
-      'WorkBuddy 桌面端暂未提供给第三方应用调用的公开模型桥接，请选择 CodeBuddy CLI 或 API Key。',
-    )
-  if (/login|not logged|authenticat|sign in|oauth|unauthorized|401|登录|credential/i.test(text)) {
-    const command = runtimeById[id]?.authCommand
-    return new ServiceError(
-      '请先在 ' + name + ' 中完成 CLI 登录' + (command ? '，可在终端运行 ' + command : '') + '，再回来检测。',
-    )
+export function jsonResult(value, id) {
+  const output = parseResult(value, id)
+  if ((output?.error || output?.type === 'error' || output?.status === 'error') && !output.pages) {
+    throw serviceFailure(id, JSON.stringify(output.error ?? output)) || new ServiceError('模型服务返回错误，请检查模型和服务状态。')
   }
-  if (/unknown option|unexpected argument|unknown flag|unknown command/i.test(text))
-    return new ServiceError(name + ' 当前版本不支持这个调用方式，请更新工具。')
-  if (/model not found|unknown model|invalid model|model.*not (available|supported)|image.*not supported|unsupported.*image/i.test(text))
-    return new ServiceError(name + ' 无法使用所选模型或图片输入，请换一个视觉模型。')
-  return new ServiceError(name + ' 没有完成请求，请检查登录状态、模型权限和网络。')
+  return output
 }
 
-export function jsonResult(value) {
+function parseResult(value, id) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value
   const s = String(value || '')
     .trim()
@@ -46,6 +30,8 @@ export function jsonResult(value) {
   try {
     return JSON.parse(s)
   } catch {}
+  const problem = serviceFailure(id, s.split('{', 1)[0])
+  if (problem) throw problem
   for (let start = 0; start < s.length; start++) {
     if (s[start] !== '{') continue
     let depth = 0,
@@ -211,11 +197,10 @@ async function printMode(req, c, exe, dir, files) {
       '--tools',
       '',
       '--strict-mcp-config',
-      '--setting-sources',
-      'project',
+      ...(id === 'claude' ? claudeScope : ['--setting-sources', 'project']),
       '--no-session-persistence',
     ]
-    if (id === 'buddy' && req.onActivity) args.push('--include-partial-messages', '--effort', 'low')
+    if (id === 'buddy' && req.onActivity) args.push('--include-partial-messages', '--effort', 'minimal')
     const content = [
       ...req.images.map((b) => ({
         type: 'image',
@@ -248,7 +233,7 @@ async function printMode(req, c, exe, dir, files) {
           event?.type === 'content_block_delta' &&
           ((delta?.type === 'text_delta' && delta.text) || (delta?.type === 'thinking_delta' && delta.thinking))
         ) {
-          req.onActivity()
+          req.onActivity(delta.type === 'text_delta' ? 'text' : 'progress')
         }
         return
       }
@@ -266,10 +251,10 @@ async function printMode(req, c, exe, dir, files) {
   const code = await proc.end
   req.signal.throwIfAborted()
   if (code !== 0) throw failure(id, proc.log.text + ' ' + stdout.slice(-2000))
-  if (id === 'codex') return jsonResult(await readFile(join(dir, 'out.json'), 'utf8'))
+  if (id === 'codex') return jsonResult(await readFile(join(dir, 'out.json'), 'utf8'), id)
   if (id === 'qoder') {
-    const v = jsonResult(stdout)
-    return jsonResult(v.result ?? v.response ?? v)
+    const v = jsonResult(stdout, id)
+    return jsonResult(v.result ?? v.response ?? v, id)
   }
   let result = '',
     answer = '',
@@ -288,12 +273,12 @@ async function printMode(req, c, exe, dir, files) {
       }
     }
     if (msg.type === 'result') {
-      if (msg.is_error) throw failure(id, JSON.stringify(msg.errors || msg.result || msg.errors_info))
+      if (msg.is_error) throw failure(id, JSON.stringify([msg.errors, msg.result, msg.errors_info]))
       result = msg.structured_output ?? msg.result
     }
   }
-  if (rejected) throw new ServiceError('所选模型需要额外工具才能读取图片，请换用直接支持图片的模型。')
-  return jsonResult(result || answer)
+  if (rejected) throw new ServiceError('所选模型需要额外工具才能读取图片，请换用直接支持图片的模型。', 'vision')
+  return jsonResult(result || answer, id)
 }
 
 // ACP 只向本次会话交付图片块和提示词，拒绝工具、文件系统和终端请求。
@@ -375,10 +360,10 @@ async function acpMode(req, c, exe, dir) {
     const init = await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'storybook-studio', version: '1.0.0' },
+      clientInfo: { name: 'storybook-studio', version: '1.2.0' },
     })
     if (init.agentCapabilities?.promptCapabilities?.image !== true)
-      throw new ServiceError(tools[id].name + ' 未提供直接图片输入，请更新工具或使用视觉 API。')
+      throw new ServiceError(tools[id].name + ' 未提供直接图片输入，请更新工具或使用视觉 API。', 'vision')
     const session = await call('session/new', { cwd: dir, mcpServers: [] })
     const sessionId = session.sessionId
     const option = session.configOptions?.find((v) => v.category === 'model' || v.id === 'model')
@@ -388,9 +373,11 @@ async function acpMode(req, c, exe, dir) {
         const res = await call('session/set_config_option', { sessionId, configId: option.id, value: model })
         const selected = res?.configOptions?.find((v) => v.id === option.id)
         if (selected && selected.currentValue !== model)
-          throw new ServiceError('工具没有选中指定模型，请核对模型 ID。')
+          throw new ServiceError('工具没有选中指定模型，请核对模型 ID。', 'account')
       } else if (session.models || !commands[id].includes('--model')) {
-        await call('session/set_model', { sessionId, modelId: model })
+        const selection = await call('session/set_model', { sessionId, modelId: model })
+        const actual = selection?.currentModelId ?? selection?.models?.currentModelId
+        if (actual && actual !== model) throw new ServiceError('工具没有选中指定模型，请核对模型 ID。', 'account')
       }
     }
     const blocks = req.images.map((b) => ({
@@ -400,10 +387,10 @@ async function acpMode(req, c, exe, dir) {
     }))
     blocks.push({ type: 'text', text: requestText(req) })
     const response = await call('session/prompt', { sessionId, prompt: blocks })
-    if (usedTool || response.stopReason !== 'end_turn')
-      throw new ServiceError('工具未直接完成图片讲读，已保留原稿。')
-    if (/quota|usage limit|limit reached|individual quota|余额|额度用完/i.test(answer)) throw failure(id, answer)
-    return jsonResult(answer)
+    if (usedTool || response.stopReason !== 'end_turn') {
+      throw serviceFailure(id, answer.split('{', 1)[0]) || new ServiceError('工具未直接完成图片讲读，已保留原稿。')
+    }
+    return jsonResult(answer, id)
   } finally {
     proc.child.stdin.end()
     proc.stop()
@@ -411,14 +398,39 @@ async function acpMode(req, c, exe, dir) {
   }
 }
 
+// 部分用户把 Claude Code 指向本地转发服务。只检查其明确指定的回环地址，不改路由、不发任何请求内容。
+export async function checkClaudeEndpoint(signal, dir = safeEnv.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')) {
+  let url
+  try {
+    const target = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).env?.ANTHROPIC_BASE_URL
+    if (typeof target !== 'string' || !localEndpoint(target)) return
+    url = new URL(target)
+  } catch { return }
+  signal.throwIfAborted()
+  await new Promise((resolve, reject) => {
+    const socket = connect({
+      host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80), signal,
+    })
+    socket.setTimeout(2000, () => { socket.destroy(); resolve() })
+    socket.once('connect', () => { socket.destroy(); resolve() })
+    socket.once('error', error => {
+      if (signal.aborted) reject(signal.reason)
+      else if (error.code === 'ECONNREFUSED')
+        reject(new ServiceError('Claude Code 设置的本机模型服务拒绝连接。请先启动对应的本机服务，再重新检测。', 'account'))
+      else resolve()
+    })
+  })
+}
+
 export async function localModel(req, config) {
   if (config.provider === 'workbuddy-desktop') {
     throw new ServiceError(
-      'WorkBuddy 桌面端暂未提供给第三方应用调用的公开模型桥接，请选择 CodeBuddy CLI 或 API Key。',
+      '绘本搭子无法直接使用 WorkBuddy 桌面端登录，请选择 CodeBuddy CLI 或 API Key。', 'tool',
     )
   }
   const exe = await executable(config.provider)
-  if (!exe) throw new ServiceError('本机没有找到该工具，请安装后重新检测。')
+  if (!exe) throw new ServiceError('本机没有找到该工具，请安装后重新检测。', 'tool')
+  if (config.provider === 'claude') await checkClaudeEndpoint(req.signal)
   const dir = await mkdtemp(join(tmpdir(), 'picture-book-'))
   try {
     const id = config.provider

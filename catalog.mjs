@@ -9,7 +9,14 @@ import { runtimeDefinitions, runtimeById } from './runtimes.mjs'
 const execute = promisify(execFile)
 const isWin = platform() === 'win32'
 
-export class ServiceError extends Error {}
+export class ServiceError extends Error {
+  constructor(message, stage) {
+    super(message)
+    if (stage) this.stage = stage
+  }
+}
+// 与独立 CLI 使用同一份用户级登录配置，禁止加载项目指令和钩子。
+export const claudeScope = ['--setting-sources', 'user', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands']
 export const modelPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,119}$/
 
 const envKeys = [
@@ -45,6 +52,7 @@ const envKeys = [
   'CODEBUDDY_CONFIG_DIR',
   'QODER_CONFIG_DIR',
   'ANTHROPIC_CONFIG_DIR',
+  'CLAUDE_CONFIG_DIR',
   'HTTPS_PROXY',
   'HTTP_PROXY',
   'NO_PROXY',
@@ -173,7 +181,7 @@ export async function candidates(id) {
       loggedIn: null,
       status: 'bridge_unavailable',
       message:
-        'WorkBuddy 桌面端暂未提供给第三方应用调用的公开模型桥接。请选择 CodeBuddy CLI 并运行 codebuddy /login，或切换到 API Key。',
+        '绘本搭子无法直接使用 WorkBuddy 桌面端登录。请选择 CodeBuddy CLI 或 API Key。',
     }
   }
   const exe = await executable(id)
@@ -233,8 +241,8 @@ export async function candidates(id) {
         await read('login', 'status')
         loggedIn = true
       } catch (e) {
-        loggedIn = false
         diagnostic = classify(e)
+        loggedIn = diagnostic.status === 'login_required' ? false : null
       }
       try {
         const result = JSON.parse(await read('debug', 'models'))
@@ -248,6 +256,13 @@ export async function candidates(id) {
       // Claude Code CLI 不提供公开模型列举子命令；确认可执行并返回官方预设候选，避免误导文案。
       await read('--version')
       models = [...tools[id].models]
+      try {
+        const state = JSON.parse(await read(...claudeScope, 'auth', 'status', '--json'))
+        if (typeof state.loggedIn === 'boolean') loggedIn = state.loggedIn
+      } catch (e) {
+        try { loggedIn = JSON.parse(e.cause?.stdout).loggedIn === false ? false : null } catch {}
+      }
+      if (loggedIn === false) diagnostic = { status: 'login_required', message: 'Claude Code 尚未登录。请在终端运行 claude 并完成登录。' }
     } else if (runtime.modelDiscovery === 'gemini') {
       const r = JSON.parse(await read('models', 'list', '--output-format', 'json'))
       models = (r.models || r)

@@ -53,21 +53,47 @@ export function card(value) {
     chunk('IEND', Buffer.alloc(0)),
   ])
 }
-export async function verifyVision(call, signal) {
+export async function verifyVision(call, signal, candidate = {}) {
   const numbers = [testNumber(), testNumber()]
-  const result = await call({
-    images: numbers.map(card),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
-    prompt:
-      '两张图片上各有一个四位数，数字是大号黑色 5×7 字形。直接从左至右读图，把第一张的四位数填入 first，第二张填入 second。只能返回 JSON 对象，值为字符串，不调用工具。看不到就填空字符串。',
-    schema: {
-      type: 'object',
-      properties: { first: { type: 'string' }, second: { type: 'string' } },
-      required: ['first', 'second'],
-      additionalProperties: false,
-    },
-  })
+  while (numbers[1] === numbers[0]) numbers[1] = testNumber()
+  const hy4 = candidate.provider === 'buddy' && /^hy4/i.test(candidate.model)
+  const watch = new AbortController()
+  const combined = AbortSignal.any([signal, watch.signal])
+  const stop = message => watch.abort(new ServiceError(message, 'vision'))
+  let idle
+  const reset = () => {
+    if (combined.aborted) return
+    clearTimeout(idle)
+    idle = setTimeout(() => stop('识图请求连续 90 秒没有新输出，请检查网络和模型服务后重试。'), 90_000)
+  }
+  // HY4 使用和正式备课相同的简短推理与增量通道。只有实际内容可以续期。
+  const limit = hy4 ? setTimeout(() => stop('识图超时，已达到 4 分钟上限，请稍后重试。'), 240_000) : null
+  reset()
+  let result
+  try {
+    combined.throwIfAborted()
+    result = await call({
+      images: numbers.map(card),
+      signal: combined,
+      onActivity: hy4 ? reset : undefined,
+      prompt:
+        '两张图片上各有一个四位数，数字是大号黑色 5×7 字形。直接从左至右读图，把第一张的四位数填入 first，第二张填入 second。只能返回 JSON 对象，值为字符串，不调用工具。看不到就填空字符串。',
+      schema: {
+        type: 'object',
+        properties: { first: { type: 'string' }, second: { type: 'string' } },
+        required: ['first', 'second'],
+        additionalProperties: false,
+      },
+    })
+    combined.throwIfAborted()
+  } catch (error) {
+    combined.throwIfAborted()
+    throw error
+  } finally {
+    clearTimeout(idle)
+    clearTimeout(limit)
+  }
   if (String(result?.first) !== numbers[0] || String(result?.second) !== numbers[1]) {
-    throw new ServiceError('没有正确读出两张测试图。可以重试或换用支持直接看图的模型。')
+    throw new ServiceError('没有正确读出两张测试图。可以重试或换用支持直接看图的模型。', 'vision')
   }
 }

@@ -323,6 +323,28 @@ nav .active:after,
 .saved svg {
   color: #7e9c88;
 }
+#saveWarning:not([hidden]) {
+  position: fixed;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  z-index: 25;
+  background: var(--notice);
+  color: var(--notetext);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#saveWarning button { flex: none; }
+dialog .conflictText { white-space: pre-wrap; overflow-wrap: anywhere; }
 .primary,
 .ghost {
   padding: 0 18px;
@@ -2327,7 +2349,71 @@ dialog.zoom[open] {
 .sourceTabs .on{background:var(--card);color:var(--strong);box-shadow:var(--shadow);font-weight:600}
 #modelArea,#pickArea,.folder{display:grid;gap:14px}
 #modelArea small{font-size:13px;margin-top:-7px}
-#modelArea #probe{justify-self:start;min-height:34px;color:var(--strong)}
+#modelChecks {
+  --check-ok: #216e47;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--dim);
+}
+#modelChecks li, #modelChecks b { display: flex; align-items: center; gap: 6px; }
+#modelChecks li:not(:last-child) { flex: 1; }
+#modelChecks li:not(:last-child)::after {
+  margin: 0 12px 0 6px;
+  height: 1px;
+  background: var(--line);
+  flex: 1;
+  content: '';
+}
+#modelChecks b {
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#modelChecks [data-status="passed"] { color: var(--check-ok); }
+#modelChecks [data-status="passed"] b { color: var(--check-ok); background: #72bc8d27; }
+#modelChecks [data-status="running"], #modelChecks [data-status="failed"] { color: var(--strong); }
+#modelChecks [data-status="running"] b { color: var(--strong); background: var(--soft); }
+#modelChecks [data-status="failed"] b { color: var(--card); background: var(--strong); }
+#modelChecks [data-status="running"] b { animation: check-in .18s ease-out; }
+@keyframes check-in { from { opacity: .4; transform: scale(.9); } }
+#checkElapsed { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
+#stab-model { gap: 13px; min-width: 0; }
+#stab-model #modelArea, #stab-model #pickArea { gap: 11px; min-width: 0; }
+#stab-model .endRow {
+  position: sticky;
+  bottom: -1px;
+  z-index: 1;
+  background: var(--card);
+  padding-block: 5px;
+  margin-block: -5px;
+}
+#modelArea .smallTick { font-size: 13px; color: var(--dim); }
+#modelOrigin, #testStatus { overflow-wrap: anywhere; }
+:root[data-theme='dark'] #modelChecks { --check-ok: #89d5ac; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] #modelChecks { --check-ok: #89d5ac; }
+}
+@media (max-width: 500px) {
+  #modelChecks li { gap: 4px; font-size: 12px; }
+  #modelChecks b { width: 18px; height: 18px; }
+  #modelChecks li:not(:last-child)::after { margin: 0 6px 0 2px; }
+  #stab-model .prefHead { flex-wrap: wrap; gap: 6px; }
+  #stab-model .sourceTabs button { padding: 0 6px; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #modelChecks [data-status="running"] b, #stab-model #testStatus.checking::before { animation: none; }
+}
 #testStatus,
 #ttsStatus {
   font-size: 13px;
@@ -2632,10 +2718,31 @@ details.absent p{margin-top:5px}
 }
 .settingsTabs button {
   flex: 1;
+  min-width: 0;
   min-height: 38px;
   font-size: 14px;
   color: var(--dim);
   border-radius: 9px;
+}
+@media (max-width: 410px) {
+  .settingsTabs button { padding: 0 3px; font-size: 13px; }
+  .settingsTabs button svg { display: none; }
+}
+@media (max-width: 355px) {
+  .settingsTabs { gap: 0; }
+  .settingsTabs button { font-size: 12px; }
+  #stab-model .prefHead h3 { font-size: 15px; }
+  #stab-model .prefHead button { padding-inline: 6px; font-size: 12px; }
+  #stab-model .sourceTabs svg { display: none; }
+  #stab-model .endRow { gap: 6px; }
+  #stab-model .endRow button { padding-inline: 9px; }
+}
+@media (max-height: 735px) {
+  #dialogform:has(#stab-model:not([hidden])) .body { padding-block: 14px; gap: 10px; }
+  #dialogform:has(#stab-model:not([hidden])) .modalhd { padding-block: 10px; }
+  #stab-model { gap: 10px; }
+  #stab-model #modelArea, #stab-model #pickArea { gap: 9px; }
+  #stab-model .field > span { margin-bottom: 4px; }
 }
 .settingsTabs .on {
   background: var(--card);
@@ -2936,25 +3043,43 @@ details.absent p{margin-top:5px}
   }
   .printPage {
     break-inside: avoid;
-    border-top: 1px solid #ddd;
-    padding: 8pt 0;
-    margin-top: 6pt;
+    margin-top: 10pt;
   }
-  .printPage h3 {
-    font-size: 13pt;
-    margin-bottom: 4pt;
-  }
-  .pScript {
-    font-family: 'Avenir Next', Arial, sans-serif;
-    font-size: 12pt;
-    margin: 4pt 0;
-  }
-  .pOrig,
-  .pMeta,
-  .pSummary {
+  .printPage table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
     font-size: 10.5pt;
-    color: #333;
-    margin: 3pt 0;
+    line-height: 1.38;
+    text-align: left;
+    color: #222;
+  }
+  .printPage col:first-child {
+    width: 22%;
+  }
+  .printPage col:nth-child(2) {
+    width: 42%;
+  }
+  .printPage tr {
+    break-inside: avoid;
+  }
+  .printPage th,
+  .printPage td {
+    padding: 3pt 5pt;
+    vertical-align: top;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-bottom: 0.5pt solid #ddd;
+  }
+  .printPage thead th {
+    border-block: 1pt solid #777;
+    font-size: 13pt;
+    padding-block: 6pt;
+  }
+  .printPage .pZh {
+    color: #444;
+    font-size: 10pt;
   }
 }
 

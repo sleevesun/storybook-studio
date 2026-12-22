@@ -64,7 +64,7 @@ export const runtimeDefinitions = [
     desktopApp: isWin
       ? join(localAppData, 'Programs', 'WorkBuddy', 'WorkBuddy.exe')
       : '/Applications/WorkBuddy.app',
-    authHint: '桌面端登录态暂未提供给第三方应用的公开模型桥接。',
+    authHint: '绘本搭子无法直接使用桌面端登录。请单独登录 CodeBuddy CLI。',
   }),
   define('doubao', '豆包工作 · Doubao CLI', ['doubao'], [], { modelDiscovery: 'doubao' }),
   define('qwen', '通义千问 · Qwen Code', ['qwen'], ['qwen3-vl-plus', 'qwen3-vl-flash', 'qwen3.6-plus'], {

@@ -25,13 +25,17 @@ let provider = {
   preview = null,
   testController = null
 
-const statusRequest = fetch('/api/status')
-  .then((r) => r.json())
-  .then((data) => {
-    provider = { ...provider, ...data }
-    refreshBadge()
-  })
-  .catch(() => {})
+async function refreshProvider() {
+  try {
+    const r = await fetch('/api/status')
+    if (!r.ok) throw Error()
+    provider = await r.json()
+  } catch {
+    provider.visionReady = provider.ready = false
+  }
+  refreshBadge()
+}
+const statusRequest = refreshProvider()
 
 const ttsStatusRequest = fetch('/api/tts/status')
   .then((r) => r.json())
@@ -47,7 +51,7 @@ function providerName() {
 function serviceButton() {
   if (!provider.isLocal) {
     return (
-      '<span class="lanChip" title="已连接电脑书库，进度与笔记实时同步">' +
+      '<span class="lanChip" title="已连接电脑书库，空闲时自动同步进度与笔记">' +
       icon('Wifi', 15) +
       '<span>陪读同步中</span></span>'
     )
@@ -56,11 +60,12 @@ function serviceButton() {
     'settings:model',
     '<i></i><span>' + esc(provider.model || '选择模型') + '</span>' + icon('ChevronDown', 14),
     'serviceBadge' + (provider.ready ? ' checked' : ''),
-    providerName() + ' · ' + (provider.ready ? '已通过识图检测' : '模型设置'),
+    providerName() + ' · ' + (provider.ready ? '实测可备课' : provider.visionReady ? '已识图，待试备课' : '模型设置'),
   )
 }
 
 function jobBadge() {
+  if (preview) return btn('showpreview', icon('Sparkles', 14) + '<span>查看改写</span>', 'jobBadge','查看改写')
   if (!job || !jobInfo) return ''
   return btn(
     'showjob',
@@ -90,8 +95,8 @@ const scopeHint = () =>
   esc(providerName()) +
   (provider.provider === 'ollama'
     ? ' 在本机离线处理。'
-    : ' 处理书页、讲稿、年龄和英语水平，不发送档案昵称和笔记。') +
-  (!provider.ready ? ' 首次使用会先用两张测试图检查识图能力（通过后会记住）。' : '') +
+    : ' 处理书页、讲稿、年龄、听说水平和家长讲读偏好，不发送档案昵称、收藏、笔记和录音。') +
+  (provider.verification === 'skipped' ? ' 已跳过模型检测。' : !provider.visionReady ? ' 备课前会先用两张测试图检查识图能力。' : '') +
   '</span></p>'
 
 function listSystemVoices() {
@@ -131,7 +136,7 @@ async function requestServerTTS(text, lang, speed, bookId, signal) {
   const r = await fetch('/api/tts', {
     method: 'POST',
     signal,
-    headers: { 'Content-Type': 'application/json' },
+    headers: shelfHeaders(),
     body: JSON.stringify({ text, lang, speed, bookId }),
   })
   if (!r.ok) {
@@ -195,9 +200,12 @@ async function settings(initialTab = 'model') {
     paneModel.innerHTML = `<div class="prefHead"><h3>${icon('Sparkles', 18)}AI 备课模型</h3><button id="rescan" type="button" class="chip">${icon('RefreshCw', 14)}重新检测工具</button></div>
       <div class="sourceTabs" role="tablist" aria-label="模型来源"><button type="button" role="tab" data-source="local" aria-selected="true">${icon('Monitor', 16)}本机工具</button><button type="button" role="tab" data-source="api" aria-selected="false">${icon('LockKeyhole', 16)}API Key / 本机代理</button></div>
       <section id="pickArea"><small>正在查找本机工具…</small></section>
+      <ol id="modelChecks" aria-label="备课能力检测" hidden></ol>
       <div role="status" aria-live="polite" id="testStatus"></div>
       <div class="row endRow">
-        <button type="button" id="probe" class="chip" hidden>${icon('ScanLine', 16)}重新检测识图</button>
+        <button type="button" id="probe" class="chip" hidden>${icon('ScanLine', 16)}重新实测</button>
+        <button type="button" id="stopProbe" class="chip" hidden>停止检测</button>
+        <span id="checkElapsed" hidden></span>
         <div class="grow"></div>
         <button type="button" id="saveModelBtn" class="primary">检测并使用</button>
       </div>`
@@ -232,51 +240,117 @@ async function settings(initialTab = 'model') {
       }
     }
 
+    const stages = ['tool', 'account', 'vision', 'lesson']
+    const rail = $('#modelChecks')
+    const stopBtn = $('#stopProbe')
+    const elapsed = $('#checkElapsed')
+    const stageNames = () => [source === 'api' ? '接口' : '工具', $('#source')?.value === 'ollama' ? '服务' : '账号', '识图', '试备课']
+    const progressLabels = { pending: '待检测', running: '检测中', passed: '已通过', failed: '未通过' }
+    function drawChecks(states = {}) {
+      rail.hidden = false
+      const labels = stageNames()
+      rail.innerHTML = stages.map((key, i) => {
+        const value = states[key] || 'pending'
+        const mark = value === 'passed' ? '✓' : value === 'failed' ? '!' : i + 1
+        return '<li data-check="' + key + '" data-status="' + value + '" aria-label="' + labels[i] + '，' +
+          progressLabels[value] + '"><b aria-hidden="true">' + mark + '</b><span>' + labels[i] + '</span></li>'
+      }).join('')
+    }
+
+    function currentForm(f) {
+      return f.provider === provider.provider && f.model === provider.model && !f.key &&
+        (f.provider !== 'custom' || f.endpoint === provider.endpoint)
+    }
+
+    function checkedAt(f) {
+      if (source === 'api') return currentForm(f) && provider.ready ? provider.checkedAt : 0
+      const entry = registry.local.find(item => item.id === f.provider)
+      return entry?.checked?.find(r => r.model === f.model)?.checkedAt || 0
+    }
+
     function describeSelection() {
+      if (testController || !$('#modelChoice') || $('#modelChoice').disabled) return
       const f = readModelForm()
-      const same =
-        f.provider === provider.provider &&
-        f.model === provider.model &&
-        !f.key &&
-        (!f.endpoint || f.endpoint === provider.endpoint)
-      const isLocalProxy =
-        f.provider === 'custom' && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/i.test(f.endpoint)
-      const needKey = source === 'api' && !isLocalProxy
-      saveBtn.disabled = false
-      if (same && provider.ready && (!needKey || provider.hasKey)) {
-        saveBtn.textContent = '已启用当前模型'
-        setMetric('已通过双图识图检测（结果已保存在本机，重启无需重测）。', 'good')
-      } else if (same && needKey && !provider.hasKey) {
-        saveBtn.textContent = f.skipVerify ? '保存并使用' : '检测并使用'
-        setMetric('上次使用了 API Key 模式，出于安全密钥未落盘，请重新填写本次使用的 API Key。')
+      const same = currentForm(f)
+      const checked = checkedAt(f)
+      const skip = $('#skipVerify')
+      const current = same && !!checked
+      $('#modelOrigin').hidden = !!checked
+      skip.closest('label').hidden = !!checked
+      if (checked) skip.checked = false
+      saveBtn.disabled = !f.model
+      probeBtn.hidden = !checked
+      const all = Object.fromEntries(stages.map(k => [k, 'passed']))
+      drawChecks(checked ? all : same && provider.visionReady ? { vision: 'passed' } : {})
+      saveBtn.textContent = current ? '完成' : checked ? '使用此模型' : f.skipVerify ? '跳过检测并使用' : '检测并使用'
+      if (checked) {
+        const date = new Date(checked).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
+        setMetric('实测可备课 · ' + date + ' 已验证中英讲稿、家长提示和保存功能。' +
+          (source === 'api' ? '仅本次运行有效。' : ''), 'good')
+      } else if (f.skipVerify) {
+        setMetric('直接使用所选模型。不会发送测试图，也不会标记为实测通过。')
+      } else if (same && provider.visionReady) {
+        setMetric('已通过识图。将用两页样书试讲并验证保存功能，可能需要几分钟并消耗模型额度。')
       } else {
-        saveBtn.textContent = f.skipVerify ? '跳过检测并使用' : '检测并使用'
-        setMetric(
-          f.skipVerify
-            ? '将直接启用该模型，不发送测试图；若模型不支持看图，备课时仍会报错。'
-            : '启用前会发送两张随机数字图核对识图能力，通过后本机记住，后续免测。',
-        )
+        const help = same && provider.verification === 'failed' ? '上次检测未通过。' :
+          same && provider.verification === 'skipped' ? '当前模型跳过了检测。' : ''
+        setMetric(help + '用两张数字图和两页样书试讲，不读取你的书库内容。可能需要几分钟，并消耗模型额度。')
       }
-      probeBtn.hidden = !(same && (!needKey || provider.hasKey))
+    }
+
+    function modelOptions(entry, names, chosen) {
+      const passed = source === 'local' ? (entry.checked || []).map(r => r.model) : []
+      const others = [...new Set([...names, ...(chosen && chosen !== 'manual' ? [chosen] : [])])].filter(id => !passed.includes(id))
+      const selected = chosen || passed[0] || others[0] || 'manual'
+      const options = others.map(id => [id, id])
+      const group = passed.length
+        ? '<optgroup label="实测可备课">' + opt(passed.map(id => [id, '✓ ' + id]), selected) + '</optgroup>' : ''
+      return group + (group && options.length ? '<optgroup label="其他候选">' + opt(options, selected) + '</optgroup>' :
+        opt(options, selected)) + opt([['manual', '输入其他模型 ID…']], selected)
+    }
+
+    function toolLabel(entry) {
+      const count = entry.checked?.length
+      return entry.name + (count ? ' · ' + count + ' 个模型实测可备课' : '')
+    }
+
+    function updateChecked(f, time) {
+      const entry = registry.local.find(r => r.id === f.provider)
+      if (!entry || !pickArea.isConnected || source !== 'local') return
+      entry.checked = (entry.checked || []).filter(r => r.model !== f.model)
+      if (time) entry.checked.unshift({ model: f.model, checkedAt: time })
+      const tool = $('#source').selectedOptions[0]
+      if (tool) tool.textContent = toolLabel(entry)
+      const pick = $('#modelChoice')
+      if (pick) {
+        const keep = time ? f.model : pick.value
+        const names = [...pick.options].map(o => o.value).filter(v => v !== 'manual')
+        pick.innerHTML = modelOptions(entry, names, keep)
+        $('#manual').hidden = keep !== 'manual'
+      }
     }
 
     function fillModels(entry, names, explanation) {
-      if (!modal.open || panel !== 'settings') return
+      if (!modal.open || panel !== 'settings' || !pickArea.isConnected) return
       const chosen = provider.provider === entry.id ? provider.model : ''
-      const models = [...new Set([...names, ...(chosen ? [chosen] : [])])]
       const pick = $('#modelChoice')
       if (!pick) return
-      pick.disabled = false
-      pick.innerHTML = opt(
-        [...models.map((v) => [v, v]), ['manual', '输入其他模型 ID…']],
-        chosen || models[0] || 'manual',
-      )
+      const blocked = entry.transport === 'desktop-bridge'
+      pick.disabled = blocked
+      pick.innerHTML = blocked ? '<option>暂不支持直接调用</option>' : modelOptions(entry, names, chosen)
       $('#modelOrigin').textContent = explanation
+      if (blocked) {
+        saveBtn.disabled = true
+        saveBtn.textContent = '暂不可用'
+        $('#skipVerify').closest('label').hidden = true
+        rail.hidden = true
+        return
+      }
       const update = () => {
         $('#manual').hidden = pick.value !== 'manual'
         describeSelection()
       }
-      pick.onchange = update
+      pick.onchange = () => { $('#skipVerify').checked = false; update() }
       update()
     }
 
@@ -309,8 +383,9 @@ async function settings(initialTab = 'model') {
         ${label('模型', '<select id="modelChoice" name="choice" disabled><option>正在读取可用模型…</option></select>')}
         <div id="manual" hidden><input name="manual" placeholder="输入支持看图的模型 ID" maxlength="120" spellcheck="false"></div>
         <small id="modelOrigin"></small>${secret}
-        <label class="tick smallTick"><input type="checkbox" id="skipVerify"><span>已确认该模型支持看图，跳过双图测试</span></label>`
+        <label class="tick smallTick"><input type="checkbox" id="skipVerify"><span>跳过检测，直接使用这个模型</span></label>`
       setMetric('')
+      rail.hidden = true
       saveBtn.disabled = true
       probeBtn.hidden = true
       $('#modelArea').oninput = (e) => {
@@ -332,8 +407,12 @@ async function settings(initialTab = 'model') {
       try {
         const res = await fetch('/api/models/' + id)
         const info = await res.json()
-        if (call !== generation || !modal.open || panel !== 'settings') return
+        if (call !== generation || !modal.open || panel !== 'settings' || !pickArea.isConnected) return
         if (!res.ok) throw Error(info.error)
+        if (info.loggedIn === false || info.status === 'login_required') {
+          entry.checked = []
+          $('#source').selectedOptions[0].textContent = toolLabel(entry)
+        }
         fillModels(
           entry,
           info.models,
@@ -341,13 +420,13 @@ async function settings(initialTab = 'model') {
             (info.loggedIn === false
               ? '尚未登录，请先登录再检测。'
               : info.detected
-                ? '候选列表来自本机工具，实际识图能力以检测为准。'
+                ? '候选来自本机工具，只有通过试备课的模型会标记为可用。'
                 : info.models.length
-                  ? '以下为候选型号，需用当前账号进行识图检测。'
+                  ? '以下为候选型号，请用当前账号试备课。'
                   : '请按该工具显示的名称填写模型 ID。'),
         )
       } catch {
-        if (call === generation && modal.open && panel === 'settings') {
+        if (call === generation && modal.open && panel === 'settings' && pickArea.isConnected) {
           fillModels(entry, entry.models, '暂时没有读取到模型列表，可直接选择候选或手动输入模型 ID。')
         }
       }
@@ -361,13 +440,14 @@ async function settings(initialTab = 'model') {
         b.setAttribute('aria-selected', String(on))
       }
       const all = registry[source]
-      const items = all.filter((x) => source === 'api' || x.installed)
+      const items = all.filter(x => source === 'api' || x.installed)
+        .sort((a, b) => Number(!!b.checked?.length) - Number(!!a.checked?.length))
       const selected = items.find((x) => x.id === id) || items.find((x) => x.id === provider.provider) || items[0]
       const rest = all.filter((x) => !items.includes(x))
       pickArea.innerHTML = selected
         ? label(
             source === 'api' ? '服务商' : '已检测到的本机工具',
-            '<select id="source" name="provider">' + opt(items.map((x) => [x.id, x.name]), selected.id) + '</select>',
+            '<select id="source" name="provider">' + opt(items.map((x) => [x.id, toolLabel(x)]), selected.id) + '</select>',
           ) + '<div id="modelArea"></div>'
         : '<p class="sub">本机未检测到已安装的命令行工具，切换到「API Key / 本机代理」即可继续使用。</p>'
       if (rest.length) {
@@ -381,6 +461,7 @@ async function settings(initialTab = 'model') {
         )
       }
       if (!selected) {
+        rail.hidden = probeBtn.hidden = true
         saveBtn.disabled = true
         setMetric('')
         return
@@ -392,11 +473,12 @@ async function settings(initialTab = 'model') {
     async function scan(first) {
       const current = $('#source')?.value
       saveBtn.disabled = true
+      probeBtn.hidden = true
       const n = ++generation
       try {
         const r = await fetch('/api/catalog')
         registry = await r.json()
-        if (!modal.open || panel !== 'settings' || generation !== n) return
+        if (!modal.open || panel !== 'settings' || generation !== n || !pickArea.isConnected) return
         if (first && !registry.local.some((x) => x.installed)) source = 'api'
         drawSource(current)
       } catch {
@@ -405,48 +487,84 @@ async function settings(initialTab = 'model') {
     }
 
     async function submitModel(forceTest = false) {
-      if (testController || saveBtn.disabled) return
+      if (testController || (saveBtn.disabled && !forceTest)) return
       const f = readModelForm()
-      if (!f.provider) return
+      if (!f.provider || !f.model || $('#modelChoice').disabled) return
+      if (!forceTest && currentForm(f) && checkedAt(f)) return closeModal(true)
       const control = new AbortController()
       testController = control
-      const controls = [...paneModel.querySelectorAll('input, select, button')]
-      controls.forEach((el) => (el.disabled = true))
-      saveBtn.textContent = f.skipVerify && !forceTest ? '正在保存…' : '正在检测…'
-      setMetric(
-        f.skipVerify && !forceTest
-          ? '正在切换模型配置…'
-          : '正在检查两张测试图，取消不会更换当前模型。',
-        'checking',
-      )
+      const testing = forceTest || (!f.skipVerify && !checkedAt(f))
+      const states = {}
+      const controls = [...paneModel.querySelectorAll('input, select, button')].filter(el => el !== stopBtn)
+      controls.forEach(el => { el.disabled = true })
+      probeBtn.hidden = true
+      stopBtn.hidden = !testing
+      stopBtn.disabled = false
+      stopBtn.onclick = () => {
+        stopBtn.disabled = true
+        control.abort()
+      }
+      const started = Date.now()
+      const tick = () => { elapsed.textContent = Math.floor((Date.now() - started) / 1000) + ' 秒' }
+      elapsed.hidden = !testing
+      tick()
+      const timer = testing ? setInterval(tick, 1000) : null
+      if (testing) drawChecks()
+      saveBtn.textContent = testing ? '正在检测…' : '正在启用…'
+      setMetric(testing ? '正在连接所选模型…' : '正在保存模型设置…', 'checking')
+      let failure = '', stopped = false
       try {
-        const res = await fetch('/api/provider', {
+        const response = await fetch('/api/provider', {
           method: 'POST',
           signal: control.signal,
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            provider: f.provider,
-            model: f.model,
-            key: f.key,
-            endpoint: f.endpoint,
-            test: forceTest,
-            skipVerify: f.skipVerify && !forceTest,
-          }),
+          body: JSON.stringify({ ...f, test: testing, stream: true, skipVerify: f.skipVerify && !forceTest }),
         })
-        const r = await res.json()
-        if (!res.ok) throw Error(r.error || '模型检测未通过。')
-        provider = { ...provider, ...r }
+        const result = await readModelStream(response, event => {
+          if (!event.check) return
+          const { stage, status, detail } = event.check
+          states[stage] = status
+          drawChecks(states)
+          if (detail) setMetric(detail, 'checking')
+        })
+        provider = result
         refreshBadge()
-        setMetric('已切换为 ' + providerName() + '，后续启动将记住此配置。', 'good')
-        notice('备课模型已更新')
-      } catch (e) {
-        if (!control.signal.aborted) {
-          setMetric(e instanceof TypeError ? '本机服务连接中断。' : e.message, 'bad')
+        if (!pickArea.isConnected) return
+        updateChecked(f, result.checkedAt)
+        if ($('#secret')) {
+          $('#secret').value = ''
+          if (result.hasKey) $('#secret').placeholder = '留空沿用本次密钥'
         }
+        $('#skipVerify').checked = false
+        if ($('#endpointInput')) $('#endpointInput').value = result.endpoint || ''
+        notice(result.ready ? '已启用 ' + result.model : '已跳过检测并使用 ' + result.model)
+      } catch (e) {
+        stopped = control.signal.aborted
+        if (!stopped) {
+          const failed = stages.indexOf(e.stage)
+          if (failed >= 0) {
+            for (const key of stages) if (states[key] === 'running' || stages.indexOf(key) > failed) delete states[key]
+            states[e.stage] = 'failed'
+            updateChecked(f, null)
+          }
+          failure = (failed >= 0 ? stageNames()[failed] + '未通过。' : '') +
+            (e instanceof TypeError ? '本机服务连接中断。' : e.message)
+        }
+        await refreshProvider()
       } finally {
-        testController = null
-        controls.forEach((el) => (el.disabled = false))
-        describeSelection()
+        clearInterval(timer)
+        if (testController === control) testController = null
+        controls.forEach(el => { el.disabled = false })
+        if (modal.open && panel === 'settings' && pickArea.isConnected) {
+          elapsed.hidden = stopBtn.hidden = true
+          describeSelection()
+          if (failure) {
+            drawChecks(states)
+            setMetric(failure, 'bad')
+          }
+          if (stopped) setMetric('已停止检测，保留之前的模型设置。')
+          if (!$('#stab-model').hidden) metric.scrollIntoView({ block: 'nearest' })
+        }
       }
     }
 
@@ -481,7 +599,7 @@ async function settings(initialTab = 'model') {
   const ttsEngineSection = localHost
     ? `<div class="sectionCard">
         <h3>${icon('Headphones', 17)}高拟真语音合成（可选，生成后自动缓存供手机/Pad 复播）</h3>
-        <small class="sub">默认使用免费的系统/Edge 语音；若想所有设备统一高质量人声，可接入官方微软 Azure Speech（每月 50 万字免费额度）、OpenAI TTS 或本机开源 Kokoro/Piper。</small>
+        <small class="sub">默认使用设备语音。可接入 Azure Speech、OpenAI TTS 或本机语音服务，让手机和电脑使用同一音色。</small>
         ${label(
           '语音引擎',
           '<select id="ttsProvider">' +
@@ -502,8 +620,8 @@ async function settings(initialTab = 'model') {
     : `<div class="sectionCard">
         <h3>${icon('Wifi', 17)}手机 / Pad 陪读模式</h3>
         <p class="sub">当前已连接电脑书库：${
-          ttsState.provider !== 'system' && ttsState.ready
-            ? '优先播放电脑端缓存的高清人声（' + esc(ttsState.name) + '）'
+          ttsState.provider !== 'system'
+            ? '优先播放电脑端缓存的高清人声（' + esc(ttsState.name) + '），无法播放时使用设备语音'
             : '使用当前设备自带语音朗读'
         }。</p>
       </div>`
@@ -522,15 +640,13 @@ async function settings(initialTab = 'model') {
     save()
     notice('外观已切换')
   }
-  $('#speedSelect').onchange = (e) => {
+  $('#speedSelect').onchange = async (e) => {
     state.speed = +e.target.value
-    save()
-    notice('朗读语速已保存')
+    if (await save(true)) notice('朗读语速已保存')
   }
-  $('#sysVoiceSelect').onchange = (e) => {
+  $('#sysVoiceSelect').onchange = async (e) => {
     state.ttsVoice = e.target.value
-    save()
-    notice('设备音色已保存')
+    if (await save(true)) notice('设备音色已保存')
   }
 
   if (localHost && $('#ttsProvider')) {
@@ -607,7 +723,8 @@ async function settings(initialTab = 'model') {
           (same && ttsState.hasKey ? '留空沿用本次密钥' : '填写语音服务密钥') +
           '">',
       )
-      ttsArea.innerHTML = `<p class="sub">${esc(meta.note)}</p>${endpointField}${regionField}${modelField}${voiceSel}${keyField}`
+      const cacheHint = same && !ttsState.ready ? ' 已缓存的语音仍可播放。生成新语音前，请重新填写密钥。' : ''
+      ttsArea.innerHTML = `<p class="sub">${esc(meta.note + cacheHint)}</p>${endpointField}${regionField}${modelField}${voiceSel}${keyField}`
       const vp = $('#ttsVoicePick')
       if (vp) {
         vp.onchange = () => {
@@ -644,6 +761,7 @@ async function settings(initialTab = 'model') {
         const data = await r.json()
         if (!r.ok) throw Error(data.error || '保存失败')
         ttsState = { ...ttsState, ...data }
+        if ($('#ttsKey')) $('#ttsKey').value = ''
         setTtsMsg('已启用：' + ttsState.name + (ttsState.voice ? ' · ' + ttsState.voice : ''), 'good')
         notice('语音引擎已更新')
       } catch (e) {
@@ -754,10 +872,8 @@ async function settings(initialTab = 'model') {
       const picked = await pickFolderPath(title)
       if (picked) {
         try {
-          const dir = await switchShelfFolder(picked, mode)
-          provider.shelfPath = dir
-          $('#folderLocation').textContent = dir
-          await reloadShelfFromDisk()
+          await switchShelfFolder(picked, mode)
+          closeModal(true)
           notice(mode === 'open' ? '已切换到所选书库' : '已复制并切换到新书库')
         } catch (e) {
           notice(e.message)
@@ -780,11 +896,8 @@ async function settings(initialTab = 'model') {
         const p = $('#folderPathInput').value.trim()
         if (!p) return notice('请输入文件夹路径')
         try {
-          const dir = await switchShelfFolder(p, mode)
-          provider.shelfPath = dir
-          $('#folderLocation').textContent = dir
-          box.hidden = true
-          await reloadShelfFromDisk()
+          await switchShelfFolder(p, mode)
+          closeModal(true)
           notice(mode === 'open' ? '已切换到所选书库' : '已复制并切换到新书库')
         } catch (e) {
           notice(e.message)
@@ -810,8 +923,9 @@ function outline() {
   popup(
     'outline',
     '全书导读',
-    guide +
-      '<div class="row wrapRow">' +
+    stageCard(b) + guide + familyBlock(b) + familyBlock(b,true) + guideChecks(b) +
+      '<div class="row wrapRow">' + assistButton(b) +
+      btn('practice',icon('Headphones',16)+'家长预习','ghost') +
       (provider.isLocal ? btn('plan:' + books.indexOf(b), icon('Sparkles') + '整本备课', 'ghost') : '') +
       btn('export:' + books.indexOf(b), icon('Printer') + '导出 / 打印小抄', 'ghost') +
       '</div>',
@@ -906,13 +1020,27 @@ async function generate(payload, signal, { onProgress, onBatch }) {
   const r = await fetch('/api/prepare', {
     method: 'POST',
     signal,
-    headers: { 'Content-Type': 'application/json' },
+    headers: shelfHeaders(),
     body: JSON.stringify(payload),
   })
-  if (!r.ok) throw Error((await r.json()).error || '服务暂时不可用，请稍后重试。')
+  return readModelStream(r, async event => {
+    if (event.verified) {
+      provider.visionReady = true
+      provider.verification = 'verified'
+      refreshBadge()
+    }
+    if (event.progress) onProgress?.(event.progress, event.meta)
+    if (event.batch) await onBatch?.(event.batch)
+  })
+}
+
+async function readModelStream(r, onEvent) {
+  if (!r.ok) {
+    const info = await r.json()
+    throw Object.assign(Error(info.error || '服务暂时不可用，请稍后重试。'), { stage: info.stage })
+  }
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
-  let pending = '',
-    output
+  let pending = '', output
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
@@ -922,13 +1050,8 @@ async function generate(payload, signal, { onProgress, onBatch }) {
     for (const line of lines) {
       if (!line.trim()) continue
       const event = JSON.parse(line)
-      if (event.error) throw Error(event.error)
-      if (event.verified) {
-        provider.ready = true
-        refreshBadge()
-      }
-      if (event.progress) onProgress?.(event.progress, event.meta)
-      if (event.batch) await onBatch?.(event.batch)
+      if (event.error) throw Object.assign(Error(event.error), { stage: event.stage })
+      await onEvent(event)
       if (event.result) output = event.result
     }
   }
@@ -938,13 +1061,80 @@ async function generate(payload, signal, { onProgress, onBatch }) {
 
 const fromModel = (p) => ({
   ...p,
+  coach: stateTools.attachCoach(p),
   details: (p.details || []).map((d) => (Array.isArray(d) ? d : [d.label, d.line])),
   vocab: Array.isArray(p.vocab) ? p.vocab : [],
   generated: true,
 })
 
-function applyPage() {
-  if (!preview) return
+function previewIndex() {
+  if (!preview || preview.shelfId !== shelfId || !books.includes(preview.target) ||
+      preview.revision !== preview.target.revision) return -1
+  return preview.target.pages.findIndex((_, i) => pageKey(i, preview.target) === preview.key)
+}
+
+function showPreview() {
+  const i = previewIndex()
+  if (i < 0) {
+    preview = null
+    refreshJobBadge()
+    return notice('原书页已发生变化，请重新改写。')
+  }
+  if (modal.open) return
+  const { target, data: v } = preview
+  if (book !== target || idx !== i || view !== 'work') {
+    book = target
+    tab = 0
+    view = 'work'
+    setPage(i)
+    render(true)
+  }
+  const currentOriginal = page().original || ''
+  const origChanged = Boolean(currentOriginal && currentOriginal.trim() !== (v.original || '').trim())
+  popup(
+    'preview',
+    '《' + book.name + '》第 ' + (idx + 1) + ' 页 · 新讲稿预览',
+    '<div class="compare"><small>当前讲稿</small><p>' +
+      esc(page().line || '未填写') +
+      '</p><h3>' +
+      icon('Sparkles') +
+      '改写后（' +
+      esc(v.title) +
+      '）</h3><p lang="en">' +
+      english(v.script) +
+      '</p><p>' + esc(v.coach.lines.map(l => l.zh).join('\n')) +
+      '</p><div class="parentCue">' + esc(v.coach.how) + '</div>' +
+      (v.vocab?.length
+        ? '<div class="vocabRow">' +
+          v.vocab
+            .map((x) => `<span class="vocabChip"><b>${esc(x.word)}</b> ${esc(x.meaning)}</span>`)
+            .join('') +
+          '</div>'
+        : '') +
+      '<div class="hint"><p>' +
+      esc(v.bridge) +
+      '</p><div>' +
+      esc(v.hint) +
+      '</div></div>' +
+      '<small class="sub">同步更新：' +
+      (v.details?.length || 0) +
+      ' 条画面细节、亲子互动提问（' +
+      esc(v.question) +
+      '）</small>' +
+      (origChanged
+        ? '<label class="tick smallTick"><input type="checkbox" id="keepOrigCheck" checked><span>保留我现有的绘本原文（避免覆盖手动校对）</span></label>'
+        : '') +
+      '</div>',
+    '使用新讲稿',
+    true,
+  )
+}
+
+async function applyPage() {
+  if (!preview || preview.target !== book || previewIndex() !== idx) {
+    closeModal(true)
+    return notice('原书页已发生变化，未应用改写。')
+  }
   const { data, level } = preview
   const keepOrig = Boolean($('#keepOrigCheck')?.checked)
   const currentOriginal = page().original || ''
@@ -968,7 +1158,7 @@ function applyPage() {
   preview = null
   closeModal(true)
   render()
-  notice('新讲稿已应用到本页，可随时撤销或恢复整本生成稿。')
+  if (await save(true)) notice('新讲稿已应用到本页，可随时撤销或恢复整本生成稿。')
 }
 
 function renderProgressDialog() {
@@ -976,7 +1166,7 @@ function renderProgressDialog() {
   const pct = Math.max(4, Math.min(100, Math.round(jobInfo.percent || 0)))
   popup(
     'progress',
-    jobInfo.single ? '正在改写本页' : '正在准备整本讲稿',
+    jobInfo.assist ? '正在补充译文和讲法' : jobInfo.single ? '正在改写本页' : '正在准备整本讲稿',
     '<div class="progress">' +
       art(jobInfo.book, jobInfo.coverIdx) +
       '<h3>' +
@@ -1010,18 +1200,41 @@ function reopenProgress() {
 
 let retry = null
 
+function resumeMatches(b, plan) {
+  const cp = b.prepResume
+  return Boolean(cp?.fingerprint && cp.parentLevel === state.parentLevel &&
+    cp.stage === stateTools.readStage(state,b.id) && cp.signature === provider.signature &&
+    cp.plan?.style === plan.style && cp.plan?.teachLang === (plan.teachLang || b.teachLang || 'en') &&
+    cp.plan?.preference === (plan.preference || '') &&
+    cp.profileId === state.activeProfile && cp.ageMonths === state.age * 12 + state.months &&
+    cp.level === (plan.level === 'auto' ? state.level : Number(plan.level)) && cp.reply === state.reply)
+}
+
 async function prepareBook(b, f, single = false, useResume = false) {
   if (!provider.isLocal) return notice('备课生成请在电脑端操作。')
-  if (job) {
-    reopenProgress()
-    return notice('当前已有备课任务正在进行')
-  }
-  await statusRequest
+  if (!b || !books.includes(b) || switchingShelf) return notice('请重新打开绘本。')
+  if (preview) return notice('请先查看顶栏的改写结果。')
+  if (job) return notice('当前已有备课任务正在进行。')
+  if (unsaved.has(b.id)) return notice('这本书有尚未保存的讲稿，请先重试保存。')
+  const assist = Boolean(f.assist)
+  if (assist && hasProgress(b)) return notice('请先完成已开始的整本备课，再补充讲法。')
+  const currentIndex = b === book ? idx : 0
+  const steps = assist ? assistPages(b,f.only) : single ? [currentIndex] : b.pages.map((_, i) => i)
+  if (!steps.length) return notice('暂时没有需要补充的讲稿。')
   if (!provider.provider || !provider.model || (provider.requiresKey && !provider.hasKey)) {
     closeModal(true)
     await settings('model')
     notice('请先选择并配置可用的备课模型。')
     return
+  }
+  if (useResume && !resumeMatches(b, f)) {
+    prepPlan(books.indexOf(b))
+    return notice('模型、讲法或孩子档案已变化，请恢复原设置或重新生成。')
+  }
+  if (!assist && !single && f.parentLevel != null && +f.parentLevel !== state.parentLevel) {
+    state.parentLevel = +f.parentLevel
+    state.helpMode = 'auto'
+    save()
   }
   closeModal(true)
   const controller = new AbortController(),
@@ -1029,12 +1242,18 @@ async function prepareBook(b, f, single = false, useResume = false) {
   job = controller
   const level = f.level === 'auto' ? state.level : Number(f.level)
   const teachLang = f.teachLang || b.teachLang || 'en'
-  const currentIndex = b === book ? idx : 0
+  const targetKey = pageKey(currentIndex, b)
   const resumeState = !single && useResume && b.prepResume ? b.prepResume : null
   const input = {
     provider: provider.provider,
     model: provider.model,
-    mode: single ? 'page' : 'book',
+    signature: provider.signature,
+    bookId: b.id,
+    profileId: state.activeProfile,
+    pageIds: b.pages.map((p, i) => [stateTools.pageId(p, i), p.turn || 0]),
+    mode: assist ? 'assist' : single ? 'page' : 'book',
+    parentLevel: state.parentLevel,
+    stage: stateTools.readStage(state, b.id),
     title: b.name,
     language: b.lang,
     teachLang,
@@ -1048,7 +1267,12 @@ async function prepareBook(b, f, single = false, useResume = false) {
     originals: [],
     resume: resumeState || undefined,
   }
-  const steps = single ? [currentIndex] : b.pages.map((_, i) => i)
+  if (assist) {
+    input.sources = steps.map(i => ({ number: i+1, ...stateTools.pageSource(page(i,b)) }))
+    input.needGuide = !b.family
+    input.summary = b.summary
+    input.story = b.pages.map((_, i) => [page(i,b).title, page(i,b).line.slice(0,120)].filter(Boolean).join(' '))
+  }
   if (single) {
     Object.assign(input, {
       number: idx + 1,
@@ -1059,7 +1283,9 @@ async function prepareBook(b, f, single = false, useResume = false) {
     })
   }
 
-  // Track partial results so mid-run failures preserve every completed batch
+  const originalTexts = steps.map((i) => edit(i, b).original ?? b.pages[i].original ?? '')
+  const plan = { level: f.level, style: f.style, teachLang, preference: f.preference || '' }
+  // 在最终提交前单独保存进度，原书页与上一次完整讲稿保持不变。
   let partialFacts = Array.isArray(resumeState?.facts) ? [...resumeState.facts] : []
   let partialOutline = resumeState?.outline ? { ...resumeState.outline } : null
   const partialPages = new Map()
@@ -1071,11 +1297,12 @@ async function prepareBook(b, f, single = false, useResume = false) {
     book: b,
     coverIdx: steps[0],
     single,
+    assist,
     text: '正在整理书页图片…',
-    sub: single ? '取消会保留原稿。' : '每完成一批会自动落盘，失败可从断点继续。',
+    sub: assist ? '只补充缺失的内容，原讲稿和笔记会保留。' : single ? '取消会保留原稿。' : '每批完成后自动保存，中断后可以继续。',
     percent: 5,
     donePages: partialPages.size,
-    totalPages: b.pages.length,
+    totalPages: steps.length,
   }
   renderProgressDialog()
   refreshJobBadge()
@@ -1091,7 +1318,7 @@ async function prepareBook(b, f, single = false, useResume = false) {
       if ($('#progress')) $('#progress').textContent = msg
       if ($('#progressFill')) $('#progressFill').style.width = Math.max(4, Math.round(jobInfo.percent)) + '%'
       if ($('#progressSub') && jobInfo.donePages > 0 && !single) {
-        $('#progressSub').textContent = `已自动保存 ${jobInfo.donePages} / ${b.pages.length} 页 · 点「后台继续」不耽误看其他绘本`
+        $('#progressSub').textContent = '已自动保存 ' + jobInfo.donePages + ' / ' + steps.length + ' 页 · 可在后台继续'
       }
     }
     refreshJobBadge()
@@ -1107,7 +1334,7 @@ async function prepareBook(b, f, single = false, useResume = false) {
       bytes += src.length
       if (bytes > 79 * 1024 * 1024) throw Error('图片合计太大，请把这本书分成两次导入。')
       input.images.push(src)
-      input.originals.push(state.edits[b.id + '-' + i]?.original ?? b.pages[i].original ?? '')
+      input.originals.push(originalTexts[si])
       jobInfo.percent = Math.max(5, Math.round(((si + 1) / steps.length) * 10))
       if (panel === 'progress' && $('#progressFill')) $('#progressFill').style.width = jobInfo.percent + '%'
     }
@@ -1117,92 +1344,73 @@ async function prepareBook(b, f, single = false, useResume = false) {
       onProgress: update,
       onBatch: async (batch) => {
         if (single) return
-        if (batch.kind === 'facts') {
-          partialFacts = batch.facts
-        } else if (batch.kind === 'pages') {
+        signal.throwIfAborted()
+        if (assist && batch.kind === 'assist') {
+          const next = { ...b, pages: [...b.pages] }
+          if (batch.outline) {
+            const g = batch.outline
+            next.family = g.family
+            next.summary ||= g.summary
+            next.goal ||= g.goal
+            if (!next.beats?.length) next.beats = g.beats.map(t => [t.number-1,t.title,t.tip])
+            if (!next.words?.length) next.words = g.words
+          }
+          for (const row of batch.pages) {
+            const i = row.number-1, old = input.sources.find(s => s.number === row.number)
+            const { number, ...source } = old
+            if (JSON.stringify(stateTools.pageSource(page(i,b))) !== JSON.stringify(source))
+              throw Error('第 ' + (i+1) + ' 页讲稿已变更，请按当前内容重新补充。')
+            const edits = edit(i,b)
+            const baseline = stateTools.pageSource(stateTools.effectivePage(b,i,state,edits,false))
+            const coach = stateTools.attachCoach({ ...source, ...row })
+            next.pages[i] = { ...b.pages[i], support: { ...row, source:baseline, coach } }
+          }
+          try {
+            replaceBook(b, await saveShelfBook(next))
+            jobInfo.donePages += batch.pages.length
+          } catch (e) {
+            replaceBook(b, next)
+            unsaved.set(b.id, null)
+            refreshSaveStatus()
+            throw e
+          }
+          return
+        }
+        if (batch.kind === 'facts') partialFacts = batch.facts
+        else if (batch.kind === 'pages') {
           partialOutline = batch.outline
           for (const p of batch.pages) partialPages.set(p.number, p)
+        } else return
+        b.prepResume = {
+          fingerprint: batch.fingerprint, signature: input.signature, model: input.model,
+          parentLevel: input.parentLevel, stage: input.stage,
+          profileId: input.profileId, ageMonths: input.ageMonths, level, reply: input.reply, plan,
+          facts: partialFacts, outline: partialOutline, pages: [...partialPages.values()],
+        }
+        try {
+          const saved = await saveShelfBook(b)
+          replaceBook(b, saved)
           jobInfo.donePages = partialPages.size
-          // Incremental disk save!
-          const mergedPages = b.pages.map((orig, idxPage) => {
-            const gen = partialPages.get(idxPage + 1)
-            return gen ? { ...orig, ...fromModel(gen) } : orig
-          })
-          const partialBook = {
-            ...b,
-            summary: partialOutline.summary,
-            goal: partialOutline.goal,
-            words: partialOutline.words,
-            teachLang,
-            level,
-            beats: partialOutline.beats.map((t) => [t.number - 1, t.title, t.tip]),
-            pages: mergedPages,
-            prepResume: {
-              facts: partialFacts,
-              outline: partialOutline,
-              pages: [...partialPages.values()],
-              plan: { level: f.level, style: f.style, teachLang, preference: f.preference || '' },
-            },
-          }
-          Object.assign(b, partialBook)
-          try {
-            const savedBook = await saveShelfBook(partialBook)
-            Object.assign(b, savedBook)
-            unsaved.delete(b.id)
-          } catch {
-            unsaved.add(b.id)
-          }
+        } catch (e) {
+          unsaved.set(b.id, null)
+          refreshSaveStatus()
+          throw e
         }
       },
     })
 
     signal.throwIfAborted()
-    job = null
-    jobInfo = null
-    refreshJobBadge()
-    if (panel === 'progress') closeModal(true)
-
+    if (assist) {
+      if (panel === 'progress') closeModal(true)
+      if (!modal.open && document.activeElement?.id !== 'note') render()
+      notice('已补充 ' + steps.length + ' 页译文和讲法，原讲稿已保留。'+checkNotice(b))
+      return
+    }
     if (single) {
-      const v = data.pages[0]
-      const currentOriginal = page().original || ''
-      const origChanged = Boolean(currentOriginal && v.original && currentOriginal.trim() !== v.original.trim())
-      preview = { data: v, level }
-      popup(
-        'preview',
-        '第 ' + (idx + 1) + ' 页 · 新讲稿预览',
-        '<div class="compare"><small>当前讲稿</small><p>' +
-          esc(page().line || '未填写') +
-          '</p><h3>' +
-          icon('Sparkles') +
-          '改写后（' +
-          esc(v.title) +
-          '）</h3><p lang="en">' +
-          english(v.script) +
-          '</p>' +
-          (v.vocab?.length
-            ? '<div class="vocabRow">' +
-              v.vocab
-                .map((x) => `<span class="vocabChip"><b>${esc(x.word)}</b> ${esc(x.meaning)}</span>`)
-                .join('') +
-              '</div>'
-            : '') +
-          '<div class="hint"><p>' +
-          esc(v.bridge) +
-          '</p><div>' +
-          esc(v.hint) +
-          '</div></div>' +
-          '<small class="sub">同步更新：' +
-          (v.details?.length || 0) +
-          ' 条画面细节、亲子互动提问（' +
-          esc(v.question) +
-          '）</small>' +
-          (origChanged
-            ? '<label class="tick smallTick"><input type="checkbox" id="keepOrigCheck" checked><span>保留我现有的绘本原文（避免覆盖手动校对）</span></label>'
-            : '') +
-          '</div>',
-        '使用新讲稿',
-        true,
-      )
+      preview = { target: b, key: targetKey, revision: b.revision, shelfId, data: { ...data.pages[0], teachLang }, level }
+      if (panel === 'progress') closeModal(true)
+      if (!modal.open && view === 'work' && book === b && idx === currentIndex) showPreview()
+      else notice('《' + b.name + '》第 ' + (currentIndex + 1) + ' 页已改写，可从顶栏查看。')
       return
     }
 
@@ -1210,91 +1418,67 @@ async function prepareBook(b, f, single = false, useResume = false) {
       ...b,
       summary: data.summary,
       goal: data.goal,
+      family: data.family,
       words: data.words,
       teachLang,
       generated: true,
       level,
       beats: data.beats.map((t) => [t.number - 1, t.title, t.tip]),
-      pages: b.pages.map((p, i) => ({ ...p, ...fromModel(data.pages[i]) })),
+      pages: b.pages.map(({support, ...p}, i) => ({
+        ...p, ...fromModel(data.pages[i]), teachLang, original: data.pages[i].original || p.original || '',
+      })),
     }
     delete next.prepResume
+    const completedPlan = { ...plan, level: f.level === 'auto' ? null : level }
 
-    let saved = true
     try {
-      const persisted = await saveShelfBook(next)
-      Object.assign(b, persisted)
+      replaceBook(b, await saveShelfBook(next))
       unsaved.delete(b.id)
-    } catch {
-      Object.assign(b, next)
-      unsaved.add(b.id)
-      saved = false
+    } catch (e) {
+      replaceBook(b, next)
+      unsaved.set(b.id, completedPlan)
+      refreshSaveStatus()
+      throw e
     }
-    state.plans[b.id] = {
-      level: f.level === 'auto' ? null : level,
-      style: f.style,
-      teachLang,
-      preference: f.preference || '',
-    }
-    save()
-    lastEdit = null
-    tab = 0
-    if (b === book || view === 'work') {
-      book = b
-      view = 'work'
-      setPage(currentIndex)
-    }
-    render()
-    notice(
-      saved
-        ? '已完成「' + b.name + '」全部 ' + b.pages.length + ' 页讲稿，手动编辑与笔记已保留。'
-        : '无法写入本机，讲稿仅在本次打开时有效。',
-    )
+    if (!provider.ready) await refreshProvider()
+    state.plans[b.id] = completedPlan
+    const saved = await save(true)
+    if (panel === 'progress') closeModal(true)
+    if (b === book) lastEdit = null
+    if (!modal.open && (view === 'library' || (b === book && view === 'work' && document.activeElement?.id !== 'note'))) render()
+    if (saved) notice('已完成《' + b.name + '》全部 ' + b.pages.length + ' 页讲稿，手动编辑与笔记已保留。'+checkNotice(b))
   } catch (e) {
-    if (signal.aborted) {
-      job = null
-      jobInfo = null
-      refreshJobBadge()
-      if (partialPages.size > 0 && !single) {
-        notice(`已取消，但前 ${partialPages.size} 页已自动保存，稍后可断点续跑。`)
-        render()
-      }
+    const wasCancelled = signal.aborted
+    if (!wasCancelled) controller.abort()
+    if (panel === 'progress') closeModal(true)
+    const pending = unsaved.has(b.id)
+    const cp = single || assist ? null : b.prepResume
+    if (assist && !modal.open && document.activeElement?.id !== 'note') render()
+    const progress = assist ? '已补充 ' + jobInfo.donePages + ' 页，再试时会跳过已完成的页面。' :
+      cp?.fingerprint ? '已保存 ' + (cp.pages?.length || 0) + ' 页讲稿、' + (cp.facts?.length || 0) + ' 页画面线索。' : ''
+    const failedWrite = reloadReason ? '为保留书库中的新版本，本次讲稿尚未写入。' : '写入书库失败。请保持窗口打开，重试保存。'
+    if (wasCancelled) {
+      notice(pending ? failedWrite : '已取消。' + progress)
       return
     }
-    job = null
-    jobInfo = null
-    refreshJobBadge()
-    if (panel === 'progress') closeModal(true)
-    const hasPartial = !single && (partialPages.size > 0 || partialFacts.length > 0)
-    if (hasPartial) {
-      b.prepResume = {
-        facts: partialFacts,
-        outline: partialOutline,
-        pages: [...partialPages.values()],
-        plan: { level: f.level, style: f.style, teachLang, preference: f.preference || '' },
-      }
-      saveShelfBook(b).catch(() => {})
+    await refreshProvider()
+    const message = e instanceof TypeError ? '本机服务连接中断，请检查连接。' : e.message
+    if (modal.open || (b !== book && single)) {
+      notice('《' + b.name + '》' + (pending ? failedWrite : message))
+      return
     }
+    const mayResume = cp && resumeMatches(b, f) && !message.includes('无法沿用')
     retry = (resumeFlag) => prepareBook(b, f, single, Boolean(resumeFlag))
     popup(
       'failed',
-      '这次生成未完全结束',
-      '<p class="sub">' +
-        esc(e instanceof TypeError ? '请检查本机服务是否正在运行，并确认图片可以打开。' : e.message) +
-        '</p>' +
-        (hasPartial
-          ? '<p><strong>好消息：</strong>已完成的部分进度（已保存 ' +
-            partialPages.size +
-            ' / ' +
-            b.pages.length +
-            ' 页' +
-            (partialFacts.length ? '、全书梳理 ' + partialFacts.length + ' 页' : '') +
-            '）已安全落盘，无需从头重来。</p>'
-          : '<p>原来的书页、讲稿和笔记都完好保留。</p>') +
-        '<div class="row wrapRow">' +
-        btn('close', '返回备课台', 'ghost') +
-        (hasPartial ? primary('retry:resume', '从断点继续', 'SkipForward') : '') +
-        btn('retry:fresh', hasPartial ? '重新从头生成' : '再试一次', hasPartial ? 'ghost' : 'primary') +
-        '</div>',
+      pending ? '讲稿尚未保存' : '这次生成未完成',
+      '<p class="sub">' + esc(message) + '</p>' +
+      (pending ? '<p>' + failedWrite + '</p>' : '<p>' + esc(progress || '原来的书页、讲稿和笔记都还在。') + '</p>') +
+      '<div class="row wrapRow">' + btn('close', '返回备课台', 'ghost') +
+      (pending ? (reloadReason ? primary('reviewreload', '查看更新') : primary('resave', '重试保存')) :
+        (mayResume ? primary('retry:resume', '从断点继续', 'SkipForward') : '') +
+        btn('retry:fresh', cp ? '重新从头生成' : '再试一次', mayResume ? 'ghost' : 'primary')) +
+      '</div>',
     )
   } finally {
     if (job === controller) {

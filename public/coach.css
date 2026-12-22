@@ -1,0 +1,157 @@
+/* 辅助信息与原来的橙色操作区分开，家长扫一眼就能找到下一句。 */
+:root {
+  --guide-paper: #edf5ef;
+  --guide-text: #286451;
+  --guide-ease: 155ms cubic-bezier(.22,.75,.25,1);
+}
+:root[data-theme='dark'] { --guide-paper: #243b33; --guide-text:#ade1c8 }
+#jobSlot:empty { display:none }
+.top .serviceBadge { min-width:82px; flex-shrink:1 }
+.top .profile { min-width:44px; min-height:44px }
+.top .avatar { flex-shrink:0 }
+@media (max-width:1280px) {
+  .top:has(.jobBadge) .age,.top:has(.jobBadge) .divider { display:none }
+}
+@media (max-width:1100px) {
+  .top { gap:12px }
+  .top nav { gap:18px; margin-left:12px }
+  .top .name { max-width:76px }
+  .top:has(.jobBadge) .serviceBadge { display:none }
+}
+@media (max-width:960px) {
+  .top .age,.top .divider { display:none }
+  .top .name { max-width:58px }
+}
+@media (max-width:780px) {
+  .top { gap:8px }
+}
+@media (max-width:620px) {
+  .top:has(.jobBadge) .brand span { display:none }
+}
+@media (max-width:430px) {
+  .top:has(.jobBadge) .brand,.top:has(.jobBadge) .dotSpin { display:none }
+  .top .jobBadge { padding-inline:6px }
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] { --guide-paper:#243b33; --guide-text:#ade1c8 }
+}
+.script { padding-top:0; margin-bottom:12px }
+.script .scriptHead { flex-wrap:wrap; gap:9px }
+.scriptHead h2 { white-space:nowrap }
+.helpSelect { min-height:34px; width:auto; max-width:118px; padding:6px 26px 6px 9px; font-size:13px; color:var(--guide-text); background-color:var(--guide-paper); background-position:right 6px center; border:1px solid transparent; border-radius:9px; cursor:pointer; font-weight:550 }
+.parentCue,.stageSuggestion,.prompter {
+  padding:12px 15px; margin:13px 0; border-radius:12px; font-size:14px;
+  line-height:1.7; background:var(--guide-paper); color:var(--guide-text); overflow-wrap:anywhere;
+}
+.stageSuggestion { margin:8px 0 14px }
+.parentCue b { display:block; margin-bottom:3px; font-weight:620 }
+.prompter b { font-size:18px }
+.prompter p { margin:6px 0 }
+.guidedLines,.guidedLines button,.phraseRow,.questionRow,.practiceCard,.familyText,.lifePhrase,.translation,.sourceText,.talkBox,.checks,.readOriginal,.hint,.practiceSource { overflow-wrap:anywhere; word-break:normal }
+.guidedLines { display:grid; gap:12px; margin:13px 0 16px; white-space:normal }
+.phraseRow,.questionRow,.lifePhrase,.nextLine > div:not([hidden]) { display:flex; gap:12px; align-items:center; justify-content:space-between }
+.phraseRow > div,.questionRow > div,.lifePhrase > div,.nextLine > div > div { min-width:0; flex:1 }
+.phraseRow button:not(.phraseLearn) { line-height:1.38; white-space:pre-line }
+.phraseLearn { flex-shrink:0; color:var(--muted); background:var(--hover); width:34px; height:34px; border-radius:50% }
+.phraseLearn:hover { background:var(--soft); color:var(--accent) }
+.phraseActions { display:inline-flex; align-items:center; gap:4px; flex:none }
+.phraseActions .chip { padding:0; width:34px; height:34px }
+.translation,.reader .translation,.flow article .translation,.scene .translation,.details .translation {
+  display:block; font-family:inherit; font-size:14px; font-weight:400; color:var(--dim);
+  line-height:1.55; letter-spacing:normal; white-space:pre-wrap; margin:2px 0 0;
+}
+.reader .translation { font-size:calc(16px * var(--scale)) }
+.reader .parentCue { margin-top:0; font-size:calc(16px * var(--scale)) }
+.reader .turnCue .questionRow p { font-size:calc(20px * var(--scale)) }
+.reader .guidedLines { gap:16px }
+.sourceText,.inlineTalk,.checks { border-top:1px solid var(--line); padding:12px 0; font-size:15px }
+.inlineTalk { margin-top:14px }
+.sourceText summary,.inlineTalk summary,.checks summary { font-size:14px; font-weight:600; color:var(--body); cursor:pointer; padding:4px 0 }
+.checks .chip { margin:4px 6px 0 0; white-space:normal; text-align:left; height:auto }
+.sourceText p { white-space:pre-line; line-height:1.6 }
+.sourceText .questionRow,.inlineTalk .talkBox,.checks .sub { margin-top:10px }
+.assistBtn { margin-top:10px; background:var(--soft); color:var(--strong) }
+.questionRow b,.nextLine b,.lifePhrase b { font:600 18px/1.45 var(--en); color:var(--ink) }
+.talkBox .sub { margin:9px 0; font-size:13px }
+.choices { display:flex; flex-wrap:wrap; gap:7px }
+.choices button[aria-pressed=true] { background:var(--guide-text); color:var(--guide-paper); border-color:var(--guide-text) }
+.nextLine > div[hidden] { display:none }
+.reader .more,.reader .nextLine { scroll-margin-block:82px calc(82px + env(safe-area-inset-bottom)) }
+.nextLine > div:not([hidden]) { padding:12px 14px; margin-top:10px; border-radius:12px; background:var(--guide-paper); scroll-margin:80px }
+.turnCue { margin:14px 0 8px; padding:13px 16px }
+.turnCue .questionRow { margin-top:0; gap:10px }
+.turnCue h3 { display:flex; gap:6px; align-items:center; margin:0; font-size:14px; color:var(--notetext) }
+.turnCue p { color:var(--ink) }
+.turnCue .translation { color:var(--notetext) }
+.familyText { display:grid; gap:10px; margin:14px 0 }
+.familyText > div { display:grid; grid-template-columns:6em 1fr; gap:12px; font-size:15px; line-height:1.7 }
+.familyText strong { color:var(--guide-text) }
+.familyText p,.lifePhrase p { margin:0; white-space:pre-line }
+.lifePhrase { padding:12px 0; border-top:1px solid var(--line) }
+.lifePhrase .sub { margin-top:4px }
+.practiceCard { background:var(--hover); padding:18px; border-radius:14px; margin:12px 0 16px }
+.practiceCard .targetPhrase { font:600 24px/1.42 var(--en); color:var(--ink); margin:0 0 4px }
+.practiceCard .row { margin-top:14px }
+.practiceCard .translation { font-size:16px }
+.practiceCard .parentCue { padding:9px 12px; white-space:pre-line }
+.practiceSource { color:var(--muted); margin:10px 0 4px; font-size:14px }
+.textLink { padding:4px 9px; font-weight:600; color:var(--accent); background:transparent }
+.easyLine { display:flex; gap:7px; flex-wrap:wrap; align-items:center; font-size:14px; color:var(--muted) }
+.easyLine .chip { height:auto; white-space:normal; text-align:left }
+.easyLine svg,.lifePhrase svg { flex-shrink:0 }
+.practiceAudio { display:flex; flex-wrap:wrap; gap:10px; align-items:center }
+.practiceAudio small { flex:1; min-width:130px; color:var(--muted); font-size:13px; line-height:1.5 }
+.training .row { gap:8px }
+.training button { min-height:36px }
+.training button[aria-pressed='true'] { color:var(--guide-text); background:var(--guide-paper); border-color:var(--guide-text) }
+.practiceNav { margin-top:18px; padding-top:16px; border-top:1px solid var(--line) }
+.practiceNav select { min-width:0; flex:1; max-width:100%; text-overflow:ellipsis }
+.practiceNav .primary,.practiceNav .ghost { padding:0 14px; flex-shrink:0 }
+#feedback:not(:empty) { margin-top:12px; background:var(--guide-paper); color:var(--guide-text); border-radius:12px; line-height:1.62; padding:10px 15px; overflow-wrap:anywhere }
+#feedback small { display:block; margin:6px 0 }
+#feedback .row { margin-top:6px }
+@media (min-width:871px) {
+  .reader .readpic { position:sticky; align-self:start; top:clamp(98px,calc(50dvh - 17vw),35dvh) }
+  .reader .readpic .art { max-height:calc(100dvh - 190px) }
+}
+@media (max-width:1030px) {
+  .readbar { padding-inline:2vw; gap:8px }
+  .readbar b { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+}
+@media (max-width:710px) {
+  .readbar { padding:6px 3vw; height:auto; min-height:56px }
+  .readbar > b,.readbar .compactChip span,.readExit span { display:none }
+  .readbar > .row { min-width:0; gap:5px }
+  .readbar .compactChip,.readbar .iconbtn,.readbar .listen,.readbar .readExit { min-width:32px; min-height:36px; padding:5px }
+  .readbar .helpSelect { font-size:13px; max-width:102px }
+  .familyText > div { display:block }
+  .familyText strong { display:block; margin-bottom:4px }
+  .practiceCard { padding:14px }
+  .practiceNav .primary,.practiceNav .ghost { padding:0 10px }
+  .phraseRow { gap:5px }
+}
+@media (max-width:390px) {
+  .phraseActions { flex-direction:column; gap:2px }
+  .phraseActions .chip { min-width:44px }
+  .top nav { gap:6px; margin-left:2px }
+  .top .brand { font-size:16px; gap:4px }
+  .top .brand svg { width:26px }
+  .top .grow { min-width:0 }
+  .readbar .row { gap:2px }
+  .readbar .helpSelect { max-width:86px; padding-inline:5px 18px; background-position:right 2px center; background-size:14px }
+  .script .scriptHead { gap:6px }
+  .scriptHead h2 svg { display:none }
+  .practiceCard .chip { padding-inline:7px }
+  .bar .actions { flex-wrap:wrap; min-width:0; gap:5px }
+}
+@media (max-width:350px) {
+  .top:has(.lanChip) .brand span { display:none }
+  .script .scriptHead .grow { display:none }
+  .script .scriptHead .helpSelect { margin-left:auto; padding-left:5px; padding-right:18px; background-position:right 2px center }
+  .script .scriptHead .listen,.script .scriptHead .edit { min-width:34px; width:34px; padding-inline:4px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .nextLine > div:not([hidden]),.training,.sourceText[open] > div,.inlineTalk[open] > div { animation:guideIn var(--guide-ease) both }
+  .helpSelect,.phraseLearn,.choices button { transition:background-color var(--guide-ease),color var(--guide-ease) }
+}
+@keyframes guideIn { from { opacity:.55; transform:translateY(3px) } to {opacity:1;transform:none} }

@@ -7,17 +7,25 @@ import { spawn } from 'node:child_process'
 import { prepare } from './lessons.mjs'
 import { configuration, modelRequest } from './providers.mjs'
 import { tools, apis, catalog, candidates, ServiceError, executable } from './catalog.mjs'
+import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp as identifyRuntime,
+  runReadiness, completeEnglishLesson, matchesLesson } from './readiness.mjs'
 import { verifyVision } from './vision.mjs'
-import { createShelf, formatBookMarkdown, validBookId, validImageFile } from './shelf.mjs'
+import { localEndpoint } from './endpoints.mjs'
+import { ShelfError, ShelfConflict, createShelf, formatBookMarkdown, validBookId, validImageFile } from './shelf.mjs'
 import { ttsProviders, validateTTSConfig, synthesizeSpeech } from './tts.mjs'
 import { qrSvg } from './qr.mjs'
 
-const errorText = (e) =>
-  e instanceof ServiceError
-    ? e.message
-    : e?.name === 'TimeoutError'
-      ? '服务响应超时，请检查工具的登录状态和网络。'
-      : '生成未完成，请检查模型连接或稍后重试。原来的讲稿已保留。'
+function errorText(e, path) {
+  if (e instanceof ServiceError || e instanceof ShelfError) return e.message
+  if (e?.code === 'ENOSPC' || e?.code === 'EDQUOT') return '磁盘空间不足，请腾出空间后重新保存。'
+  if (['EACCES', 'EPERM', 'EROFS'].includes(e?.code)) return '无法读写本地文件，请检查文件夹权限或文件是否被占用。'
+  if (path.startsWith('/api/shelf/') || e?.syscall) return '无法读写本地文件，请检查书库位置和磁盘空间。'
+  if (path.startsWith('/api/tts')) return '语音服务暂时不可用，请检查语音设置和网络。'
+  if (e?.name === 'TimeoutError') return '服务响应超时，请检查工具的登录状态和网络。'
+  if (path === '/api/provider') return '模型检测未完成，请检查模型配置和连接。'
+  if (path === '/api/prepare') return '生成未完成，请检查模型连接或稍后重试。'
+  return '操作未完成，请重试。'
+}
 
 async function rawBody(req, max) {
   let n = 0
@@ -52,27 +60,31 @@ const types = {
 const modelSignature = (c) =>
   c.provider + '|' + c.model + (c.endpoint ? '|' + createHash('sha256').update(c.endpoint).digest('hex').slice(0, 12) : '')
 
+const needsKey = (c) => Boolean(apis[c.provider] && !(c.provider === 'custom' && localEndpoint(c.endpoint)))
+
 const describe = (c, isLocal = true, shelfPath = '') => ({
   app: 'storybook-studio',
   provider: c.provider,
   model: c.model,
   name: (tools[c.provider] || apis[c.provider])?.name || '未选择',
-  endpoint: c.provider === 'custom' ? c.endpoint : undefined,
-  requiresKey: Boolean(apis[c.provider] && !(c.provider === 'custom' && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/i.test(c.endpoint || ''))),
+  endpoint: isLocal && c.provider === 'custom' ? c.endpoint : undefined,
+  signature: isLocal ? modelSignature(c) : undefined,
+  requiresKey: needsKey(c),
   hasKey: Boolean(c.key),
-  ready: Boolean(c.verified),
+  verification: c.verified ? 'verified' : c.verification || 'untested',
+  visionReady: Boolean(c.verified && (!needsKey(c) || c.key)),
   isLocal,
   platform: platform(),
   shelfPath: isLocal ? shelfPath : '',
 })
 
-const describeTTS = (c) => ({
+const describeTTS = (c, isLocal = true) => ({
   provider: c.provider,
   name: ttsProviders[c.provider]?.name || ttsProviders.system.name,
   voice: c.voice || '',
   region: c.region || '',
   model: c.model || '',
-  endpoint: c.endpoint || '',
+  endpoint: isLocal ? c.endpoint || '' : undefined,
   requiresKey: Boolean(ttsProviders[c.provider]?.requiresKey),
   hasKey: Boolean(c.key),
   ready: c.provider === 'system' || !ttsProviders[c.provider]?.requiresKey || Boolean(c.key),
@@ -158,9 +170,31 @@ const pairPageHtml = (error = '') => `<!doctype html>
 </body>
 </html>`
 
+// 使用书库原图核对续跑。浏览器重绘同一张图时，JPEG 编码结果可能有细微差异。
+async function shelfImageIds(shelf, data, signal) {
+  if (!validBookId(data.bookId) || !data.bookId.startsWith('local-') || !Array.isArray(data.pageIds)) return null
+  const book = await shelf.getBook(data.bookId)
+  if (!book || book.pages.length !== data.images.length || book.pages.length !== data.pageIds.length) return null
+  const ids = []
+  for (const [i, page] of book.pages.entries()) {
+    signal.throwIfAborted()
+    if (page.pageId !== data.pageIds[i]?.[0] || (page.turn || 0) !== data.pageIds[i]?.[1]) {
+      throw new ServiceError('书页顺序或方向有变化，请重新打开绘本。')
+    }
+    if (!page.stored?.file) return null
+    const original = await shelf.readPageImage(book.id, page.stored.file)
+    if (!original) throw new ServiceError('找不到第 ' + (i + 1) + ' 页原图，请检查本地书库。')
+    ids.push(createHash('sha256').update(original.data).digest('hex'))
+  }
+  return ids
+}
+
 export function studio({
   invoke = modelRequest,
   verify = verifyVision,
+  checkTool = inspectTool,
+  checkAccount = inspectAccount,
+  runtimeStamp = identifyRuntime,
   synthesize = synthesizeSpeech,
   initial = { provider: 'codex', model: tools.codex.models[0] },
   shelf: providedShelf,
@@ -173,6 +207,8 @@ export function studio({
   let config = { ...initial }
   let ttsConfig = { provider: 'system', voice: '', region: '', model: '', endpoint: '', key: '' }
   const verifiedSet = new Set()
+  // 旧版 verifiedModels 只证明识图。备课实测单独记录，不复用 API 凭据之间的结论。
+  let lessonChecks = [], apiCheck = null, pendingLesson = null
   let task = null
 
   // LAN companion server state
@@ -184,34 +220,141 @@ export function studio({
   async function hydratePersistedConfig() {
     if (!persistConfig) return
     const cfg = await shelf.readConfig()
-    for (const sig of cfg.verifiedModels || []) verifiedSet.add(sig)
-    if (cfg.tts && Object.hasOwn(ttsProviders, cfg.tts.provider)) {
+    verifiedSet.clear()
+    apiCheck = null
+    lessonChecks = (cfg.lessonChecks || []).filter(r => Object.hasOwn(tools, r.provider))
+    // 1.0.0 中跳过检测也写入了通过名单，升级后只信任新版的真实检测结果。
+    if (cfg.verificationVersion === 2) {
+      for (const sig of cfg.verifiedModels) verifiedSet.add(sig)
+    }
+    if (Object.hasOwn(ttsProviders, cfg.tts.provider) && (cfg.tts.provider !== 'custom' || cfg.tts.endpoint)) {
       ttsConfig = { ...ttsConfig, ...cfg.tts }
     }
-    if (!process.env.STUDIO_CHOICE && cfg.choice) {
-      const saved = cfg.choice.split('|')
-      if (
-        saved.length === 2 &&
-        (Object.hasOwn(tools, saved[0]) || Object.hasOwn(apis, saved[0])) &&
-        /^[a-zA-Z0-9._:@/+-]+$/.test(saved[1])
-      ) {
-        config.provider = saved[0]
-        config.model = saved[1]
-      }
+    const choice = cfg.choice || process.env.STUDIO_LEGACY_CHOICE || process.env.STUDIO_CHOICE || ''
+    const [provider, model, extra] = choice.split('|')
+    if (extra == null && (Object.hasOwn(tools, provider) || Object.hasOwn(apis, provider)) &&
+        model && /^[a-zA-Z0-9._:@/+-]+$/.test(model)) {
+      config = { provider, model }
+      if (provider === 'custom') config.endpoint = cfg.endpoint
+      else if (apis[provider]) config.endpoint = apis[provider].url
     }
-    if (config.provider && config.model && verifiedSet.has(modelSignature(config))) {
-      // Only mark ready if key not required (keys aren't persisted across restarts)
-      if (!apis[config.provider]) config.verified = true
+    const known = verifiedSet.has(modelSignature(config)) || !!(await lastCheck(config))
+    config.verified = known
+    config.verification = known ? 'verified'
+      : cfg.verificationVersion === 2 && ['skipped', 'failed'].includes(cfg.verification) ? cfg.verification : 'untested'
+  }
+
+  async function lastCheck(c) {
+    if (apis[c.provider]) return same(c, config) ? apiCheck : null
+    const record = lessonChecks.find(r => r.provider === c.provider && r.model === c.model)
+    return record && record.stamp === await runtimeStamp(c) ? record : null
+  }
+
+  async function statusForClient(isLocal) {
+    const current = config
+    const dir = isLocal ? await shelf.getShelfDir().catch(() => '') : ''
+    const status = describe(current, isLocal, dir)
+    const check = status.visionReady && await lastCheck(current)
+    return { ...status, ready: !!check, checkedAt: check?.checkedAt || null }
+  }
+
+  async function checkedCatalog() {
+    const list = await catalog()
+    await Promise.all(list.local.map(async item => {
+      const matches = lessonChecks.filter(r => r.provider === item.id)
+      if (matches.length && item.installed) {
+        const stamp = await runtimeStamp({ provider: item.id })
+        item.checked = matches.filter(r => r.stamp === stamp).map(({ model, checkedAt }) => ({ model, checkedAt }))
+      }
+    }))
+    return list
+  }
+
+  function recordsWithout(c) {
+    return lessonChecks.filter(r => r.provider !== c.provider || r.model !== c.model)
+  }
+
+  async function rememberChoice(c, verification, check = null) {
+    const next = { ...c, verification, verified: verification === 'verified' }
+    const signature = modelSignature(next)
+    const updated = new Set(verifiedSet)
+    updated.delete(signature)
+    if (next.verified) updated.add(signature)
+    const verifiedModels = [...updated].slice(-64)
+    const checks = recordsWithout(c)
+    if (check && tools[c.provider]) checks.push(check)
+    const savedChecks = checks.slice(-64)
+    if (persistConfig) {
+      await shelf.writeConfig({
+        choice: next.provider + '|' + next.model,
+        endpoint: next.provider === 'custom' ? next.endpoint : '',
+        verification,
+        verificationVersion: 2,
+        verifiedModels,
+        lessonChecks: savedChecks,
+      })
+    }
+    verifiedSet.clear()
+    for (const sig of verifiedModels) verifiedSet.add(sig)
+    lessonChecks = savedChecks
+    apiCheck = apis[c.provider] ? check : null
+    pendingLesson = null
+    config = next
+  }
+
+  async function invalidate(candidate, visionPassed = false) {
+    // 同一服务的新密钥未通过时，原来正在使用的密钥和状态仍然有效。
+    if (apis[candidate.provider] && !same(config, candidate)) return
+    lessonChecks = recordsWithout(candidate)
+    const sig = modelSignature(candidate)
+    if (!visionPassed) verifiedSet.delete(sig)
+    if (same(config, candidate)) {
+      apiCheck = null
+      const state = visionPassed ? 'verified' : 'failed'
+      config = { ...config, verified: visionPassed, verification: state }
+      await rememberChoice(config, state)
+    } else if (persistConfig) {
+      await shelf.writeConfig({ verifiedModels: [...verifiedSet], lessonChecks })
     }
   }
 
-  async function markVerified(c) {
-    if (!persistConfig) return
-    verifiedSet.add(modelSignature(c))
-    await shelf.writeConfig({
-      choice: c.provider + '|' + c.model,
-      verifiedModels: [...verifiedSet].slice(-64),
-    })
+  async function runVerification(candidate, signal, report) {
+    let check = null
+    try {
+      if (report) {
+        const stamp = await runtimeStamp(candidate)
+        await runReadiness({ candidate, signal, invoke, verify, shelf, tool: checkTool, account: checkAccount, report })
+        if (!stamp || stamp !== await runtimeStamp(candidate))
+          throw new ServiceError('本机工具在检测期间发生了变化，请重新检测。', 'tool')
+        check = { provider: candidate.provider, model: candidate.model, stamp, checkedAt: Date.now() }
+      } else {
+        await verify(request => invoke(request, candidate), signal, candidate)
+      }
+      signal.throwIfAborted()
+    } catch (e) {
+      if (!signal.aborted) await invalidate(candidate, e.stage === 'lesson')
+      throw e
+    }
+    await rememberChoice(candidate, 'verified', check)
+    if (check) report({ stage: 'lesson', status: 'passed' })
+  }
+
+  // 旧版只验过图的模型，正式完成整本英文备课且同一份讲稿确实落盘时也可升级。
+  async function confirmLesson(saved) {
+    const pending = pendingLesson
+    if (!pending || pending.bookId !== saved.id || config !== pending.selected ||
+        pending.scope !== shelf.status().shelfId || !matchesLesson(saved, pending.result)) return
+    const disk = await shelf.getBook(saved.id)
+    const stamp = await runtimeStamp(pending.selected)
+    if (!stamp || stamp !== pending.stamp || !matchesLesson(disk, pending.result) ||
+        pending !== pendingLesson || config !== pending.selected || task) return
+    pendingLesson = null
+    const check = { provider: config.provider, model: config.model, checkedAt: Date.now(), stamp }
+    if (apis[config.provider]) apiCheck = check
+    else {
+      lessonChecks = [...recordsWithout(config), check].slice(-64)
+      if (persistConfig) await shelf.writeConfig({ lessonChecks })
+    }
   }
 
   function lanInfo() {
@@ -271,6 +414,7 @@ export function studio({
   }
 
   async function handleRequest(req, res, isLocal) {
+    let path = ''
     const localPort = req.socket.localPort
     const base = isLocal ? '127.0.0.1:' + localPort : String(req.headers.host || '')
     const headers = {
@@ -301,7 +445,7 @@ export function studio({
       }
 
       const urlObj = new URL(req.url, 'http://' + (base || '127.0.0.1'))
-      const path = urlObj.pathname
+      path = urlObj.pathname
 
       // LAN pairing & cookie authentication
       if (!isLocal) {
@@ -354,11 +498,10 @@ export function studio({
       // GET routes
       if (req.method === 'GET') {
         if (path === '/api/status') {
-          const dir = isLocal ? await shelf.getShelfDir().catch(() => '') : ''
-          return send(200, describe(config, isLocal, dir))
+          return send(200, await statusForClient(isLocal))
         }
         if (path === '/api/tts/status') {
-          return send(200, describeTTS(ttsConfig))
+          return send(200, describeTTS(ttsConfig, isLocal))
         }
         if (path === '/api/lan') {
           if (!isLocal) return send(403, { error: '仅限在电脑端管理手机/Pad 连接。' })
@@ -366,7 +509,7 @@ export function studio({
         }
         if (path === '/api/catalog') {
           if (!isLocal) return send(403, { error: '仅限在电脑端配置备课模型。' })
-          return send(200, await catalog())
+          return send(200, await checkedCatalog())
         }
         if (path.startsWith('/api/models/')) {
           if (!isLocal) return send(403, { error: '仅限在电脑端检测本机工具。' })
@@ -374,12 +517,20 @@ export function studio({
           if (!Object.hasOwn(tools, id)) return send(404, {})
           return send(200, await candidates(id))
         }
+        if (path === '/api/shelf/changes') return send(200, shelf.status())
+        if (path === '/api/shelf/snapshot') {
+          const snapshot = await shelf.snapshot()
+          if (!isLocal) snapshot.folder = ''
+          return send(200, snapshot)
+        }
         if (path === '/api/shelf/state') {
           return send(200, await shelf.readState())
         }
         if (path === '/api/shelf/books') {
-          return send(200, { books: await shelf.listBooks(), folder: isLocal ? await shelf.getShelfDir() : '' })
+          return send(200, { ...shelf.status(), books: await shelf.listBooks(), folder: isLocal ? await shelf.getShelfDir() : '' })
         }
+        if (path.startsWith('/api/shelf/books/') && urlObj.searchParams.has('shelf') &&
+            urlObj.searchParams.get('shelf') !== shelf.status().shelfId) return send(409, { error: '书库已切换。' })
         const imgMatch = path.match(/^\/api\/shelf\/books\/([^/]+)\/images\/([^/]+)$/)
         if (imgMatch) {
           const bookId = decodeURIComponent(imgMatch[1])
@@ -409,7 +560,7 @@ export function studio({
         if (path === '/favicon.ico') return send(204, '', 'text/plain')
         const file = path === '/' ? '/index.html' : path
         if (
-          !/^\/(?:index\.html|(?:data|app|ai|storage)\.js|style\.css|vendor\/pdf(?:\.worker)?\.mjs|images\/(?:hero|sock[0-5]|bear[0-3])\.jpg)$/.test(
+          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples)\.js|(?:style|coach)\.css|(?:state|guide)\.mjs|vendor\/pdf(?:\.worker)?\.mjs|images\/(?:hero|sock[0-5]|bear[0-3])\.jpg)$/.test(
             file,
           )
         ) {
@@ -424,12 +575,17 @@ export function studio({
         return send(403, { error: '请从工作台内操作。' })
       }
 
-      // Shelf write routes (PUT / DELETE / POST image)
-      if (path === '/api/shelf/state' && req.method === 'PUT') {
+      const scope = req.headers['x-shelf-id']
+      if (path.startsWith('/api/shelf/') && path !== '/api/shelf/reveal') {
+        if (!isLocal && path !== '/api/shelf/state') return send(403, { error: '请在电脑端管理书库。' })
+        if (scope !== shelf.status().shelfId) return send(409, { error: '书库已切换，请重新载入后再操作。' })
+      }
+      if (path === '/api/shelf/state') {
+        if (req.method !== 'PATCH') return send(409, { error: '请刷新工作台后保存，旧版保存方式已停用。' })
         if (req.headers['content-type']?.split(';')[0] !== 'application/json') return send(403, { error: '格式不正确。' })
         const data = await jsonBody(req, 4 * 1024 * 1024)
-        await shelf.writeState(data)
-        return send(200, { ok: true })
+        const result = await shelf.patchState(data.changes, scope)
+        return result.conflict ? send(409, result) : send(200, { ok: true, version: result.version })
       }
 
       const bookMatch = path.match(/^\/api\/shelf\/books\/([^/]+)$/)
@@ -440,12 +596,15 @@ export function studio({
           if (req.headers['content-type']?.split(';')[0] !== 'application/json') return send(403, { error: '格式不正确。' })
           const data = await jsonBody(req, 12 * 1024 * 1024)
           if (data.id !== bookId) return send(400, { error: '绘本编号不匹配。' })
-          const saved = await shelf.saveBook(data)
+          const { removedPageIds, ...payload } = data
+          const saved = await shelf.saveBook(payload, removedPageIds, scope)
+          // 模型记录写入失败不能使已落盘的用户讲稿报错。
+          if (isLocal && pendingLesson) await confirmLesson(saved).catch(() => {})
           return send(200, { book: saved })
         }
         if (req.method === 'DELETE') {
           if (!isLocal) return send(403, { error: '请在电脑端删除绘本。' })
-          const out = await shelf.deleteBook(bookId)
+          const out = await shelf.deleteBook(bookId, req.headers['if-match'] || '', scope)
           return send(200, out)
         }
       }
@@ -458,12 +617,12 @@ export function studio({
         if (contentType === 'application/json') {
           const body = await jsonBody(req, 32 * 1024 * 1024)
           const buf = Buffer.from(String(body.data || ''), 'base64')
-          const saved = await shelf.savePageImage(bookId, body.type, buf, body.name)
+          const saved = await shelf.savePageImage(bookId, body.type, buf, body.name, scope)
           return send(200, saved)
         }
         const buf = await rawBody(req, 25 * 1024 * 1024)
         const name = decodeURIComponent(String(req.headers['x-file-name'] || ''))
-        const saved = await shelf.savePageImage(bookId, contentType, buf, name)
+        const saved = await shelf.savePageImage(bookId, contentType, buf, name, scope)
         return send(200, saved)
       }
 
@@ -477,14 +636,14 @@ export function studio({
         if (ttsConfig.provider === 'system') {
           return send(400, { error: '当前使用设备原生朗读，无需服务端合成。' })
         }
-        if (ttsProviders[ttsConfig.provider]?.requiresKey && !ttsConfig.key) {
-          return send(400, { error: '请先在电脑端「设置 → 语音合成」中填写密钥。' })
-        }
+        const selectedVoice = ttsConfig
+        const targetShelf = shelf.status().shelfId
+        if (scope && scope !== targetShelf) return send(409, { error: '书库已切换，请刷新后重试。' })
         const text = String(data.text || '').trim()
         const speed = Number(data.speed || 1)
         const lang = String(data.lang || 'en-US')
         const bookId = typeof data.bookId === 'string' ? data.bookId : ''
-        const cacheKey = shelf.audioKey(ttsConfig.provider, ttsConfig.voice, speed, text)
+        const cacheKey = shelf.audioKey(selectedVoice, speed, text, lang)
         const cached = await shelf.readAudioCache(bookId, cacheKey)
         if (cached) {
           res.writeHead(200, {
@@ -495,6 +654,9 @@ export function studio({
           })
           return res.end(cached)
         }
+        if (ttsProviders[selectedVoice.provider]?.requiresKey && !selectedVoice.key) {
+          return send(400, { error: '这段语音还没有缓存，请先在电脑端填写语音密钥。' })
+        }
         const ctrl = new AbortController()
         res.on('close', () => {
           if (!res.writableEnded) ctrl.abort()
@@ -503,10 +665,10 @@ export function studio({
           text,
           lang,
           speed,
-          config: ttsConfig,
+          config: selectedVoice,
           signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(30_000)]),
         })
-        await shelf.writeAudioCache(bookId, cacheKey, audio).catch(() => {})
+        await shelf.writeAudioCache(bookId, cacheKey, audio, targetShelf).catch(() => {})
         res.writeHead(200, {
           ...headers,
           'Content-Type': 'audio/mpeg',
@@ -529,7 +691,8 @@ export function studio({
 
       if (path === '/api/shelf/folder') {
         const data = await jsonBody(req, 8192)
-        const dir = await shelf.switchShelfDir(data.path, data.mode || 'open')
+        if (task) return send(409, { error: '请等当前任务结束后再切换书库。' })
+        const dir = await shelf.switchShelfDir(data.path, data.mode || 'open', scope)
         return send(200, { ok: true, folder: dir })
       }
 
@@ -547,7 +710,6 @@ export function studio({
       if (path === '/api/tts/config') {
         const data = await jsonBody(req, 8192)
         const next = validateTTSConfig(data, ttsConfig)
-        ttsConfig = next
         if (persistConfig) {
           await shelf.writeConfig({
             tts: {
@@ -559,7 +721,8 @@ export function studio({
             },
           })
         }
-        return send(200, describeTTS(ttsConfig))
+        ttsConfig = next
+        return send(200, describeTTS(ttsConfig, isLocal))
       }
 
       if (task) return send(409, { error: '还有一个任务在进行，请稍后再试。' })
@@ -573,57 +736,77 @@ export function studio({
       try {
         if (path === '/api/provider') {
           const data = await jsonBody(req, 4096)
-          const candidate = configuration(data, config)
-          const sig = modelSignature(candidate)
-          const alreadyVerified =
-            (same(config, candidate) && config.verified) || (!data.test && verifiedSet.has(sig))
-          if (!alreadyVerified || data.test) {
-            if (!data.skipVerify) {
-              await verify((request) => invoke(request, candidate), ctrl.signal)
-              ctrl.signal.throwIfAborted()
-            }
-            config = { ...candidate, verified: true }
-            await markVerified(config)
-          } else {
-            config = { ...candidate, verified: true }
+          const stream = data.stream === true
+          if (stream) res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
+          let candidate
+          try {
+            candidate = configuration(data, config)
+            if (candidate.provider === 'workbuddy-desktop')
+              throw new ServiceError('绘本搭子无法直接使用 WorkBuddy 桌面端登录，请选择 CodeBuddy CLI 或 API Key。', 'tool')
+          } catch (e) {
+            e.stage ||= 'tool'
+            throw e
           }
-          const dir = await shelf.getShelfDir().catch(() => '')
-          return send(200, describe(config, true, dir))
+          const check = await lastCheck(candidate)
+          if (data.test || (!data.skipVerify && !check)) {
+            await runVerification(candidate, ctrl.signal, progress => { if (stream) emit({ check: progress }) })
+          } else {
+            ctrl.signal.throwIfAborted()
+            await rememberChoice(candidate, check ? 'verified' : 'skipped', check)
+          }
+          const result = await statusForClient(true)
+          if (!stream) return send(200, result)
+          emit({ result })
+          return res.end()
         }
 
         const data = await jsonBody(req, 80 * 1024 * 1024)
         if (data.provider !== config.provider || data.model !== config.model) {
           return send(409, { error: '模型选择已变化，请刷新后重试。' })
         }
-        const selected = config
-        const needKey = Boolean(
-          apis[selected.provider] &&
-            !(selected.provider === 'custom' && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/i.test(selected.endpoint || '')),
-        )
-        if (!selected.provider || !selected.model || (needKey && !selected.key)) {
+        if ((scope && scope !== shelf.status().shelfId) ||
+            (data.signature && data.signature !== modelSignature(config))) {
+          return send(409, { error: '模型或书库已更换，请重新载入后再备课。' })
+        }
+        if (!config.provider || !config.model || (needsKey(config) && !config.key) ||
+            (config.provider === 'custom' && !config.endpoint)) {
           throw new ServiceError('请先在模型设置中选择工具或填写 API Key。')
         }
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
-        const call = (request) => invoke(request, selected)
-        if (!selected.verified) {
-          emit({ progress: '正在用两张测试图核对 ' + selected.model + ' 的识图能力…' })
-          await verify(call, ctrl.signal)
-          ctrl.signal.throwIfAborted()
-          selected.verified = true
-          await markVerified(selected)
+        if (!config.verified && config.verification !== 'skipped') {
+          emit({ progress: '正在用两张测试图核对 ' + config.model + ' 的识图能力…' })
+          await runVerification(config, ctrl.signal)
           emit({ verified: true })
         }
+        const selected = config
+        pendingLesson = null
+        let modelCalled = false
+        const call = (request) => { modelCalled = true; return invoke(request, selected) }
+        const canConfirm = isLocal && selected.verified && data.mode === 'book' && !data.resume &&
+          (!data.teachLang || data.teachLang === 'en') && validBookId(data.bookId)
+        const stamp = canConfirm ? await runtimeStamp(selected) : ''
+        data.signature = modelSignature(selected)
         const result = await prepare(
           data,
           call,
           (progress, meta) => emit({ progress, meta }),
           ctrl.signal,
           {
+            sourceIds: () => shelfImageIds(shelf, data, ctrl.signal),
             onBatch: async (batch) => {
               emit({ batch })
             },
           },
-        )
+        ).catch(async error => {
+          if (!ctrl.signal.aborted && modelCalled && selected.verified && error instanceof ServiceError) {
+            const permissionLost = ['tool', 'account', 'vision'].includes(error.stage)
+            if (permissionLost || data.mode === 'book') await invalidate(selected, !permissionLost)
+          }
+          throw error
+        })
+        if (stamp && modelCalled && completeEnglishLesson(result)) {
+          pendingLesson = { selected, result, bookId: data.bookId, stamp, scope: shelf.status().shelfId }
+        }
         emit({ result })
         res.end()
       } finally {
@@ -631,12 +814,13 @@ export function studio({
       }
     } catch (e) {
       if (res.destroyed) return
-      const event = { error: errorText(e) }
+      const event = { error: errorText(e, path) }
+      if (e.stage) event.stage = e.stage
       if (res.headersSent) {
         emit(event)
         res.end()
       } else {
-        send(400, event)
+        send(e instanceof ShelfConflict ? 409 : 400, event)
       }
     }
   }
@@ -661,15 +845,6 @@ if (process.argv[1] && (await realpath(process.argv[1]).catch(() => null)) === f
   const initial = (await executable('codex'))
     ? { provider: 'codex', model: tools.codex.models[0] }
     : { provider: '', model: '' }
-  const saved = process.env.STUDIO_CHOICE?.split('|')
-  if (
-    saved?.length === 2 &&
-    (Object.hasOwn(tools, saved[0]) || Object.hasOwn(apis, saved[0])) &&
-    /^[a-zA-Z0-9._:@/+-]+$/.test(saved[1])
-  ) {
-    initial.provider = saved[0]
-    initial.model = saved[1]
-  }
   const server = studio({ initial, persistConfig: true })
   await server.hydrate()
   const cfg = await server.shelf.readConfig()

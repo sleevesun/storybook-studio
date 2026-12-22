@@ -1,0 +1,353 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { studio } from '../server.mjs'
+import { ServiceError } from '../catalog.mjs'
+import { createServer } from 'node:http'
+import { inflateSync } from 'node:zlib'
+import { card, verifyVision } from '../vision.mjs'
+import { modelRequest } from '../providers.mjs'
+import { attachCoach } from '../public/guide.mjs'
+import { jsonResult } from '../local-cli.mjs'
+import { sampleLesson as sample, stubRuntime } from './guide-fixtures.mjs'
+
+const a = { provider: 'codex', model: 'demo-vl' }
+const b = { provider: 'buddy', model: 'hy4std' }
+
+async function start(t, options = {}) {
+  const dir = options.configDir || await mkdtemp(join(tmpdir(), 'studio-check-'))
+  if (!options.configDir) t.after(() => rm(dir, { recursive: true, force: true }))
+  const server = studio({
+    initial: a, configDir: dir, shelfDir: join(dir, 'books'), persistConfig: true,
+    ...stubRuntime,
+    verify: async () => {}, invoke: async () => sample(), ...options,
+  })
+  await server.hydrate()
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.shutdown())
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const request = (path, data, signal) => fetch(origin + '/api/' + path, data ? {
+    method: 'POST', signal, headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  } : {})
+  const post = async data => (await request('provider', data)).json()
+  const get = async (path = 'status') => (await request(path)).json()
+  return { dir, server, post, get, request, origin }
+}
+
+test('账号服务停用要优先于格式错误，正常故事里的相同文字不误报', () => {
+  const text = 'This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.'
+  assert.throws(() => jsonResult(text, 'agy'), e => e.stage === 'account' && /停用/.test(e.message) && !/JSON/.test(e.message))
+  assert.deepEqual(jsonResult(JSON.stringify({ script: text }), 'agy'), { script: text })
+  assert.throws(() => jsonResult('invalid data', 'agy'), /结构化结果/)
+})
+
+test('四级检测跑正式的两页备课，同一模型，校验落盘，重启只恢复相同版本的记录', async t => {
+  const seen = []
+  const app = await start(t, {
+    checkTool: async c => seen.push(c),
+    checkAccount: async c => seen.push(c),
+    verify: async call => { await call({ probe: true }) },
+    invoke: async (req, c) => {
+      seen.push(c)
+      if (req.probe) return {}
+      assert.equal(req.images.length, 2)
+      assert.ok(req.images.every(b => b[0] === 255))
+      assert.ok(req.schema.properties.pages.items.properties.coach)
+      return sample()
+    },
+  })
+  const response = await app.request('provider', { ...b, stream: true })
+  const events = (await response.text()).trim().split('\n').map(v => JSON.parse(v))
+  assert.deepEqual(events.filter(e => e.check?.status === 'passed').map(e => e.check.stage),
+    ['tool', 'account', 'vision', 'lesson'])
+  assert.equal(events.at(-1).result.ready, true)
+  assert.equal(seen.length, 4)
+  assert.ok(seen.every(c => c === seen[0] && c.provider === b.provider && c.model === b.model))
+  assert.equal((await app.get()).ready, true)
+  assert.deepEqual(await app.server.shelf.listBooks(), [])
+  assert.deepEqual((await readdir(join(app.dir, 'books'))).filter(x => x.includes('check')), [])
+  const restarted = await start(t, { configDir: app.dir })
+  assert.equal((await restarted.get()).ready, true)
+  const updated = await start(t, { configDir: app.dir, runtimeStamp: async () => 'test2' })
+  assert.equal((await updated.get()).ready, false)
+  assert.ok(!(await readFile(join(app.dir, 'config.json'), 'utf8')).includes('小熊'))
+})
+
+test('仅识图、跳过和缺译文都不能冒充备课通过，失败不切换选中的工具', async t => {
+  let calls = 0
+  const app = await start(t, { invoke: async req => {
+    calls++
+    if (calls === 2) assert.match(req.prompt, /coach\.lines/)
+    const res = sample()
+    res.pages[0].coach.lines = []
+    return res
+  } })
+  await app.server.shelf.writeConfig({ choice: 'codex|demo-vl', verificationVersion: 2, verifiedModels: ['codex|demo-vl'] })
+  await app.server.hydrate()
+  assert.equal((await app.get()).visionReady, true)
+  assert.equal((await app.get()).ready, false)
+  assert.equal((await app.post({ ...a, skipVerify: true })).ready, false)
+  assert.equal(calls, 0)
+  const failed = await app.post({ ...b })
+  assert.equal(failed.stage, 'lesson')
+  assert.match(failed.error, /译文/)
+  assert.equal(calls, 2)
+  assert.equal((await app.get()).model, a.model)
+})
+
+test('工具、账号、识图失败在对应步骤停止，真实调用的权限错误能回到账号阶段', async t => {
+  for (const [step, hook] of [['tool','checkTool'], ['account','checkAccount'], ['vision','verify'], ['account','invoke']]) {
+    let called = 0
+    const app = await start(t, { [hook]: async () => {
+      called++
+      throw new ServiceError('本次服务已停用。', step)
+    } })
+    const result = await app.post({ ...b })
+    assert.equal(result.stage, step)
+    assert.equal(called, 1)
+    assert.equal((await app.get()).model, a.model)
+  }
+})
+
+test('未能写入书库时保留原模型，不能把检测当作成功', async t => {
+  const app = await start(t)
+  await writeFile(join(app.dir, 'books'), '占用目录')
+  const result = await app.post({ ...b })
+  assert.equal(result.stage, 'lesson')
+  assert.match(result.error, /保存|书库/)
+  assert.equal((await app.get()).model, a.model)
+})
+
+test('重新检测不通过撤销实测记录，API 更换密钥、重启后均不沿用', async t => {
+  let ok = true
+  const app = await start(t, { verify: async () => { if (!ok) throw new ServiceError('识图失败') } })
+  assert.equal((await app.post({ ...b })).ready, true)
+  ok = false
+  assert.equal((await app.post({ ...b, test: true })).stage, 'vision')
+  assert.equal((await app.get()).ready, false)
+  assert.equal((await (await start(t, { configDir: app.dir })).get()).ready, false)
+  ok = true
+  const api = { provider: 'openai', model: 'demo-vl' }
+  const saved = await app.post({ ...api, key: 'fake-readiness-a' })
+  assert.equal(saved.ready, true)
+  assert.ok(!JSON.stringify(saved).includes('fake-readiness'))
+  assert.equal((await (await start(t, { configDir: app.dir })).get()).ready, false)
+  assert.equal((await app.post({ ...api, key: 'fake-readiness-b', skipVerify: true })).ready, false)
+  assert.ok(!(await readFile(join(app.dir, 'config.json'), 'utf8')).includes('fake-readiness'))
+})
+
+test('HY4 识图的真实增量可延长等待，后台空白不会无限延期', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const signal = new AbortController().signal
+  await assert.rejects(verifyVision(async req => {
+    assert.equal(typeof req.onActivity, 'function')
+    t.mock.timers.tick(75_000)
+    req.onActivity('progress')
+    t.mock.timers.tick(35_000)
+    assert.equal(req.signal.aborted, false)
+    t.mock.timers.tick(60_000)
+    req.signal.throwIfAborted()
+  }, signal, b), /超时|无新输出|没有新输出/)
+  await assert.rejects(verifyVision(async req => {
+    for (let i = 0; i < 6; i++) {
+      t.mock.timers.tick(50_000)
+      req.signal.throwIfAborted()
+      req.onActivity('text')
+    }
+  }, signal, b), /超时|上限/)
+})
+
+test('Claude 已配置的本机接口拒绝连接，提示启动服务，不发送或回显凭据', async t => {
+  const { createServer } = await import('node:net')
+  const { checkClaudeEndpoint } = await import('../local-cli.mjs')
+  const dir = await mkdtemp(join(tmpdir(), 'studio-claude-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const server = createServer(socket => socket.end())
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const file = join(dir, 'settings.json')
+  const signal = new AbortController().signal
+  const url = 'http://127.0.0.1:' + server.address().port
+  await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: url, OTHER: 'fake-value' } }))
+  try { await checkClaudeEndpoint(signal, dir) }
+  finally { await new Promise(r => server.close(r)) }
+  await assert.rejects(checkClaudeEndpoint(signal, dir),
+    e => e.stage === 'account' && /本机/.test(e.message) && !/fake|127\.|登录/.test(e.message))
+  await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://example.invalid/v1' } }))
+  await checkClaudeEndpoint(signal, dir)
+})
+
+// 由独立的本机兼容接口从 PNG 读数。校验实际发出的两种图文请求和服务端权限错误。
+function readDigits(png) {
+  const rows = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))
+  function glyph(buf, i) {
+    let pixels = ''
+    for (let y = 0; y < 7; y++) for (let x = 0; x < 5; x++)
+      pixels += buf[(45 + y * 20) * 491 + 43 + i * 112 + x * 16] === 0 ? '1' : '0'
+    return pixels
+  }
+  const known = new Map()
+  for (const digit of '01249') {
+    const example = card(digit.repeat(4))
+    known.set(glyph(inflateSync(example.subarray(41, 41 + example.readUInt32BE(33))), 0), digit)
+  }
+  return [0, 1, 2, 3].map(i => known.get(glyph(rows, i))).join('')
+}
+
+test('兼容接口全流程验证真实双图请求、讲稿、拒绝授权和不切换模型', async t => {
+  const received = []
+  let mode = 'ok'
+  const api = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const { model, messages } = JSON.parse(Buffer.concat(chunks))
+    const pictures = messages[0].content.filter(x => x.type === 'image_url').map(x => x.image_url.url)
+    const vision = pictures[0]?.startsWith('data:image/png;')
+    received.push([req.url, model, pictures.length, vision ? 'vision' : 'book'])
+    res.setHeader('Content-Type', 'application/json')
+    if (mode === 'denied') {
+      res.statusCode = 403
+      res.end(JSON.stringify({ error: { message: 'This service has been disabled in this account. private-test-only' } }))
+      return
+    }
+    const [first, second] = vision ? pictures.map(p => readDigits(Buffer.from(p.split(',')[1], 'base64'))) : []
+    const reply = vision ? { first, second } : sample()
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }))
+  })
+  await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
+  t.after(() => api.close())
+  const app = await start(t, { invoke: modelRequest, verify: verifyVision })
+  const endpoint = 'http://127.0.0.1:' + api.address().port + '/v1'
+  const model = { provider: 'custom', model: 'loopback-vl', endpoint }
+  assert.equal((await app.post(model)).ready, true)
+  assert.equal((await app.post(model)).ready, true)
+  assert.deepEqual(received, ['vision','book'].map(stage => ['/v1/chat/completions',model.model,2,stage]))
+  mode = 'denied'
+  const failure = await app.post({ ...model, model: 'denied' })
+  assert.equal(failure.stage, 'account')
+  assert.match(failure.error, /停用/)
+  assert.doesNotMatch(failure.error, /private-test-only/)
+  assert.equal((await app.get()).model, model.model)
+  assert.equal((await app.get()).ready, true)
+  assert.equal(received.length, 3)
+})
+
+test('旧版验图记录只在正式备课已写入且读回匹配后升级，新服务失败后撤销', async t => {
+  let blocked = false
+  const app = await start(t, { invoke: async () => {
+    if (blocked) throw new ServiceError('账号授权失效。', 'account')
+    return sample()
+  } })
+  await app.server.shelf.writeConfig({ choice: 'codex|demo-vl', verificationVersion: 2, verifiedModels: ['codex|demo-vl'] })
+  await app.server.hydrate()
+  const image = await readFile(new URL('../public/images/bear1.jpg', import.meta.url), 'base64')
+  const id = 'local-123'
+  const data = { ...a, mode: 'book', bookId: id, style: 'story', level: 1, ageMonths: 42, reply: 0, teachLang:'en',
+    images: Array(2).fill('data:image/jpeg;base64,' + image) }
+  const answer = (await (await app.request('prepare', data)).text()).trim().split('\n').map(s => JSON.parse(s)).at(-1)
+  assert.ok(answer.result)
+  assert.equal((await app.get()).ready, false)
+  const out = answer.result
+  const save = async payload => {
+    const r = await fetch(app.origin + '/api/shelf/books/' + id, {
+      method:'PUT', headers: { Origin: app.origin, 'X-Shelf-Id': app.server.shelf.status().shelfId, 'Content-Type':'application/json' },
+      body: JSON.stringify(payload),
+    })
+    assert.equal(r.status, 200)
+    return (await r.json()).book
+  }
+  const book = { ...out, id, name:'本地测试', beats: out.beats.map(x => [x.number - 1,x.title,x.tip]),
+    pages: out.pages.map(p => ({ ...p, pageId:'page-' + p.number, coach: attachCoach(p), details:p.details.map(x=>[x.label,x.line]) })) }
+  const interim = await save({ ...book, family: null })
+  assert.equal((await app.get()).ready, false)
+  await save({ ...book, revision: interim.revision })
+  assert.equal((await app.get()).ready, true)
+  blocked = true
+  assert.match(await (await app.request('prepare', data)).text(), /授权失效/)
+  assert.equal((await app.get()).ready, false)
+  assert.equal((await app.get()).visionReady, false)
+  assert.deepEqual((await app.server.shelf.getBook(id)).family, book.family)
+})
+
+test('中途停止检测不记为失败，不覆盖原选择或留下样书', async t => {
+  const began = Promise.withResolvers(), aborted = Promise.withResolvers()
+  const app = await start(t, { invoke: async (req, c) => {
+    if (c.model === a.model) return sample()
+    began.resolve()
+    await new Promise((_, reject) => req.signal.addEventListener('abort', () => {
+      aborted.resolve()
+      reject(req.signal.reason)
+    }, { once: true }))
+  } })
+  const first = await app.post(a)
+  const controller = new AbortController()
+  const response = await app.request('provider', { ...b, stream: true }, controller.signal)
+  await began.promise
+  assert.equal((await app.request('provider', { ...a, test: true })).status, 409)
+  controller.abort()
+  await assert.rejects(response.text())
+  await aborted.promise
+  assert.deepEqual(await app.get(), first)
+  assert.deepEqual(await app.server.shelf.listBooks(), [])
+})
+
+test('从早期版本升级时仅信任同一工具的完整实测记录，不能把旧名单当作已备课', async t => {
+  const app = await start(t)
+  await app.server.shelf.writeConfig({
+    choice: 'codex|demo-vl', verifiedModels: ['buddy|hy4std'],
+    lessonChecks: [{ ...a, stamp: 'test1', checkedAt: Date.now() }],
+  })
+  const restart = await start(t, { configDir: app.dir })
+  assert.equal((await restart.get()).ready, true)
+  await restart.server.shelf.writeConfig({ choice: 'buddy|hy4std' })
+  const other = await start(t, { configDir: app.dir })
+  assert.equal((await other.get()).visionReady, false)
+  assert.equal((await other.get()).ready, false)
+})
+
+test('兼容 API 的鉴权、图片、纯文本停用通知和普通无效响应分别识别且不会显示原始服务回复', async t => {
+  const config = { provider:'custom', endpoint:'http://127.0.0.1:8317/v1/chat/completions', model:'test-only' }
+  let reply
+  t.mock.method(globalThis, 'fetch', async () => reply)
+  for (const [status, value, stage, match] of [
+    [401, 'private-only', 'account', /API Key/],
+    [429, 'private-only', 'account', /额度/],
+    [400, 'This model does not support image inputs: private-only', 'vision', /图片/],
+    [200, 'This service has been disabled in this account. private-only', 'account', /停用/],
+    [200, 'private-only', 'tool', /JSON/],
+    [200, '{"error":{"message":"Account suspended, private-only"}}', 'account', /停用/],
+  ]) {
+    reply = new Response(value, { status })
+    await assert.rejects(modelRequest({ prompt:'test',images:[],schema:{},signal:new AbortController().signal },config),
+      e => e.stage === stage && match.test(e.message) && !e.message.includes('private-only'))
+  }
+})
+
+test('导读缺项时只补导读，已通过的逐页讲稿不重写，错误能指出具体项目', async t => {
+  const { prepare } = await import('../lessons.mjs')
+  const image = 'data:image/jpeg;base64,' + await readFile(new URL('../public/images/bear2.jpg', import.meta.url), 'base64')
+  const data = { ...a, images:[image, image], level:1, reply:0, mode:'book', style:'story', ageMonths:48 }
+  const calls = []
+  const good = sample()
+  const { pages, ...guide } = good
+  const result = await prepare(data, async req => {
+    calls.push(req)
+    if (calls.length === 1) return { ...sample(), beats: [{ number: 5, title: '熊', tip: '一起说' }] }
+    return structuredClone(guide)
+  })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].schema.properties.pages, undefined)
+  assert.match(calls[1].prompt, /页码/)
+  assert.ok(calls[1].prompt.includes(pages[0].script))
+  assert.deepEqual(result.pages, pages)
+  for (const [part, label] of [[{ game:'' }, /亲子游戏/],[{ life:[] }, /生活用语/]]) {
+    let count = 0
+    await assert.rejects(prepare(data, async req => {
+      count++
+      const response = req.schema.properties.pages ? sample() : structuredClone(guide)
+      return { ...response, family: { ...response.family, ...part } }
+    }), label)
+    assert.equal(count, 2)
+  }
+})

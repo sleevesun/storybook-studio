@@ -36,83 +36,23 @@ const label = (text, control) => '<label class="field"><span>' + text + '</span>
 
 const logo = `<svg viewBox="0 0 48 44" width="42" height="40" aria-hidden="true"><path fill="#FFBD53" d="M24 11Q25 3 35 2Q34 11 24 11"/><path fill="#FF8959" d="M21 11Q21 4 13 4Q13 11 21 11"/><path fill="#F5633D" d="M23 15C19 11 10 9 4 10Q1 10 1 13L3 34Q3 37 6 37Q16 37 22 41L24 42 26 41Q32 37 42 37Q45 37 45 34L47 13Q47 10 44 10C38 9 29 11 25 15Z"/><g fill="white"><ellipse cx="15" cy="23.2" rx="1.85" ry="2.55"/><ellipse cx="33" cy="23.2" rx="1.85" ry="2.55"/></g><path stroke="#fff" stroke-width="2.3" stroke-linecap="round" fill="none" d="M20 27Q24 32 28 27"/></svg>`
 
-const unsaved = new Set()
+// 部分进度只重试写书，最终稿还需在写书成功后同步本次讲法。
+const unsaved = new Map()
 const params = new URLSearchParams(location.search),
   modes = { A: '图文对照', B: '全书长卷', C: '故事分镜' }
 
-let state = {
-  name: '朵朵',
-  age: 3,
-  months: 6,
-  level: 1,
-  reply: 0,
-  profiles: [],
-  activeProfile: '',
-  speed: 0.87,
-  theme: 'auto',
-  ttsVoice: '',
-  showOriginal: true,
-  autoRead: false,
-  edits: {},
-  pos: { sock: 4 },
-  font: 1,
-  show: true,
-  plans: {},
-  history: [],
-}
-
-const key = 'picture-book-studio:v1'
-let local = true
-try {
-  Object.assign(state, initialState(key))
-} catch {
-  local = false
-}
-
-function syncProfiles() {
-  if (!Array.isArray(state.profiles) || !state.profiles.length) {
-    state.profiles = [
-      {
-        id: 'p-default',
-        name: state.name || '朵朵',
-        age: Number(state.age ?? 3),
-        months: Number(state.months ?? 6),
-        level: Number(state.level ?? 1),
-        reply: Number(state.reply ?? 0),
-      },
-    ]
-    state.activeProfile = 'p-default'
-  }
-  const active = state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0]
-  state.activeProfile = active.id
-  state.name = active.name
-  state.age = active.age
-  state.months = active.months
-  state.level = active.level
-  state.reply = active.reply
-}
-syncProfiles()
-
-function save(immediate = false) {
-  try {
-    localStorage.setItem(key, JSON.stringify(state))
-  } catch {}
-  persistServerState(state, immediate)
-    .then(() => {
-      local = true
-    })
-    .catch(() => {
-      local = false
-    })
-}
+const examples = structuredClone(books)
+let state = null
+const syncProfiles = () => stateTools.syncProfiles(state)
+const positionOf = (b) => stateTools.position(b, state.pos[b.id])
 
 const age = () =>
   state.age + ' 岁' + (+state.months === 6 ? '半' : state.months ? ' ' + state.months + ' 个月' : '')
 
-let variant = Object.hasOwn(modes, params.get('variant')) ? params.get('variant') : state.layout || 'A'
+let variant = 'A'
 let view = params.get('view') === 'library' ? 'library' : 'work',
   book = books.find((b) => b.id === params.get('book')) || books[0],
-  idx = state.pos[book.id] ?? 0,
+  idx = 0,
   tab = 0,
   timer,
   speakId = '',
@@ -131,7 +71,7 @@ let view = params.get('view') === 'library' ? 'library' : 'work',
   fileTargetMode = 'upload',
   pendingFiles = 0
 
-const pageKey = (i = idx, b = book) => b.id + '-' + i
+const pageKey = (i = idx, b = book) => stateTools.editKey(b, i)
 const edit = (i = idx, b = book) => state.edits[pageKey(i, b)] || {}
 
 function hasPageOverride(i = idx, b = book) {
@@ -147,47 +87,7 @@ function change(fields, i = idx) {
 }
 
 function page(i = idx, b = book) {
-  const p = b.pages[i] || { title: '', original: '', text: ['', '', ''], details: [], hint: '', bridge: '' },
-    e = edit(i, b),
-    plan = state.plans[b.id] || {},
-    lvl = e.level ?? plan.level ?? state.level
-  const active = e.rewrite ?? p
-  if (active.generated) {
-    return {
-      ...p,
-      ...active,
-      ...e,
-      title: e.title ?? active.title ?? p.title ?? `第 ${i + 1} 页`,
-      line: e.text ?? active.script ?? '',
-      details: e.details ?? active.details ?? p.details ?? [],
-      vocab: e.vocab ?? active.vocab ?? p.vocab ?? [],
-      question: e.question ?? active.question ?? p.question ?? '',
-      yes: e.yes ?? active.yes ?? p.yes ?? '',
-      no: e.no ?? active.no ?? p.no ?? '',
-      lvl: e.level ?? b.level ?? state.level,
-      generated: true,
-    }
-  }
-  const question = e.question ?? (state.reply === 2 ? p.advanced : p.question)
-  const line = e.text ?? (Array.isArray(p.text) ? p.text[lvl] || p.text[0] || '' : '')
-  return {
-    ...p,
-    ...e,
-    title: e.title ?? p.title ?? `第 ${i + 1} 页`,
-    line,
-    question: question || '',
-    details: e.details ?? p.details ?? [],
-    vocab: e.vocab ?? p.vocab ?? [],
-    yes:
-      e.yes ??
-      (state.reply === 2
-        ? 'That’s an idea! Let’s look together.'
-        : state.reply === 1
-          ? 'You said it! ' + (p.yes || '')
-          : p.yes || ''),
-    no: e.no ?? p.no ?? '',
-    lvl,
-  }
+  return stateTools.effectivePage(b, i, state, edit(i,b))
 }
 
 function notice(s) {
@@ -220,15 +120,16 @@ function renderHeader() {
  ${serviceButton()}
  ${provider.isLocal ? ib('lan', 'QrCode', '手机 / Pad 局域网陪读', 20, 'lanBtn') : ''}
  ${ib('settings', 'Settings', '设置', 20, 'settings')}
- <span class="divider"></span>${btn('profile', '<span class="avatar" aria-hidden="true"></span><span class="name">' + esc(state.name) + '</span><span class="age">' + age() + '</span>' + icon('ChevronDown', 15), 'profile', '孩子档案')}</div></header>`
+ <span class="divider"></span>${btn('profile', '<span class="avatar" aria-hidden="true"></span><span class="name">' + esc(state.name) + '</span><span class="age">' + age() + '</span>' + icon('ChevronDown', 15), 'profile', '家庭档案')}</div></header>`
 }
 
 function titlebar() {
-  const hasResume = Boolean(book.prepResume && !book.generated)
+  const hasResume = hasProgress(book) && !unsaved.has(book.id)
   return `<section class="bar"><div class="nameRow">${ib('library', 'ArrowLeft', '返回绘本馆', 21, 'back')}<h1>${esc(book.name)}</h1>
- <span class="saved">${icon(local && !unsaved.has(book.id) ? 'CircleCheck' : 'Info', 15)}${local && !unsaved.has(book.id) ? '已保存' : '仅本次有效'}</span></div>${layoutPicker()}<div class="row actions">
+ <span class="saved">${icon(savedLabel() === '已保存' ? 'CircleCheck' : 'Info', 15)}${savedLabel()}</span></div>${layoutPicker()}<div class="row actions">
  ${provider.isLocal && book.custom ? btn('manage:' + books.indexOf(book), icon('Layers', 17) + '<span>书页</span>', 'ghost manageBtn', '管理书页（排序、删页、补页、设封面）') : ''}
  ${provider.isLocal ? btn('plan:' + books.indexOf(book), icon('Sparkles', 17) + '<span>' + (hasResume ? '续跑备课' : '整本备课') + '</span>', 'ghost prepareBtn', '整本备课') : ''}
+ ${btn('practice', icon('Headphones',17)+'<span>家长预习</span>','ghost','家长预习')}
  ${btn('outline', icon('BookOpenText', 18) + '<span>全书导读</span>', 'ghost', '全书导读')}
  ${btn('read', icon('Play', 16) + '开始陪读', 'primary start')}</div></section>`
 }
@@ -296,19 +197,6 @@ function english(text, words = book?.words) {
   return safe.replace(pattern, '<mark>$1</mark>')
 }
 
-function renderClickableLines(text, prefix = 'line', cls = 'lineBtn') {
-  const rawLines = String(text || '').split('\n')
-  let lineNo = 0
-  return rawLines
-    .map((line) => {
-      const trimmed = line.trim()
-      if (!trimmed) return '<div class="lineGap" aria-hidden="true"></div>'
-      const id = prefix + lineNo++
-      const active = speakId === id
-      return `<button type="button" class="${cls}${active ? ' speakingLine' : ''}" data-do="speakline:${id}" data-text="${esc(trimmed)}" title="点击朗读这一句">${english(trimmed)}</button>`
-    })
-    .join('')
-}
 
 function renderVocab(vocab) {
   if (!Array.isArray(vocab) || !vocab.length) return ''
@@ -325,7 +213,7 @@ function renderVocab(vocab) {
 
 function content(p) {
   if (tab === 3) {
-    return `<div class="notes"><h2>${icon('NotebookPen')}第 ${idx + 1} 页笔记</h2><textarea id="note" placeholder="写下你想补充的表达，或孩子喜欢的细节…" maxlength="3500">${esc(p.note)}</textarea><small id="notestatus">${p.note && local ? '已保存在本机' : '输入后自动保存'}</small></div>`
+    return `<div class="notes"><h2>${icon('NotebookPen')}第 ${idx + 1} 页笔记</h2><textarea id="note" placeholder="写下你想补充的表达，或孩子喜欢的细节…" maxlength="3500">${esc(p.note)}</textarea><small id="notestatus">${p.note ? savedLabel() : '输入后自动保存'}</small></div>`
   }
   if (book.custom && !p.generated && !p.details?.length && !p.question && tab !== 0) {
     return (
@@ -339,50 +227,24 @@ function content(p) {
       '</div></div>'
     )
   }
-  if (tab === 1) {
-    return p.details?.length
-      ? `<div class="details">${p.details
-          .map(
-            ([zh, en], i) =>
-              `<div><section><small>${esc(zh)}</small><p lang="en">${esc(en)}</p></section>${playBtn('detail' + i)}</div>`,
-          )
-          .join('')}</div>`
-      : `<div class="empty"><p>本页还没有画面细节。</p>${btn('edit', '手动添加', 'ghost')}</div>`
-  }
-  if (tab === 2) {
-    const replyLabel = p.generated
-      ? '孩子有回应时顺着接话'
-      : state.reply === 2
-        ? '孩子说出了自己的想法'
-        : state.reply === 1
-          ? '孩子说了一个英文单词'
-          : '孩子指对了或用中文回答'
-    return p.question
-      ? `<div class="interaction"><h2>${icon('MessageCircle', 18)}试着问一问 ${playBtn('question')}</h2><p lang="en" class="question">${esc(p.question)}</p>${[
-          [replyLabel, p.yes],
-          ['孩子没回应，示范给孩子看', p.no],
-        ]
-          .map(
-            ([zh, en], i) =>
-              `<section><small>${zh}</small><div><p lang="en">${esc(en)}</p>${playBtn(i ? 'no' : 'yes')}</div></section>`,
-          )
-          .join('')}</div>`
-      : `<div class="empty"><p>本页还没有设置亲子互动问题。</p>${btn('edit', '手动添加', 'ghost')}</div>`
-  }
-  const blank = !p.line.trim()
-  const scriptLabel = (book.teachLang === 'zh' ? '亲子讲稿' : book.teachLang === 'bilingual' ? '双语讲稿' : '英文讲稿')
-  return `<div class="original" ${!p.original && (p.generated || book.lang === '无字') ? 'hidden' : ''}><h2>${icon('BookOpen', 18)}绘本原文</h2><div><p lang="${book.lang === '中文' ? 'zh' : 'en'}">${esc(p.original || (p.generated ? '本页没有可辨认的文字' : '还没有填写原文'))}</p>${p.original ? playBtn('original') : ''}</div></div>
- <div class="script"><div class="row"><h2>${icon('Sparkles', 18)}${scriptLabel}</h2><div class="grow"></div>${blank ? '' : playBtn('all', '试听')}${ib('edit', 'SquarePen', '编辑本页讲稿、细节与互动', 18, 'edit')}</div>
- ${
-   blank
-     ? '<div class="empty"><p>可以生成整本讲稿，或先手写这一页。</p>' +
-       (provider.isLocal ? primary('plan:' + books.indexOf(book), '整本备课', 'Sparkles') : '') +
-       btn('edit', '手写本页', 'chip') +
-       '</div>'
-     : '<div class="lines" lang="' + (book.teachLang === 'zh' ? 'zh-CN' : 'en') + '">' + renderClickableLines(p.line, 'wline', 'lineBtn') + '</div>'
- }</div>
- ${renderVocab(p.vocab)}
- ${p.bridge || p.hint ? `<div class="hint"><h3>${icon('Lightbulb', 17)}${idx === book.pages.length - 1 ? '读完以后' : '翻页提示'}</h3><p lang="en">${esc(p.bridge)}</p><div>${esc(p.hint)}</div></div>` : ''}`
+  if (tab === 1) return p.details?.length ? pageDetails(p) :
+    '<div class="empty"><p>本页还没有画面细节。</p>' + btn('edit','手动添加','ghost') + '</div>'
+  if (tab === 2) return p.question ? pageInteraction(p) :
+    '<div class="empty"><p>本页还没有互动问题。</p>' + btn('edit','手动添加','ghost') + '</div>'
+  const blank = !p.line.trim(), mode = currentHelp()
+  const title = p.teachLang === 'zh' ? '亲子讲稿' : p.teachLang === 'bilingual' ? '双语讲稿' : '英文讲稿'
+  const orig = !p.original && (p.generated || book.lang === '无字') ? '' :
+    '<details class="sourceText"><summary>绘本原文</summary><div class="questionRow"><div><p>' + esc(p.original || '还没有填写原文') +
+    '</p>' + translated(p.original,p.coach?.originalZh) + '</div>' + (p.original ? phraseActions('original',p.original):'') + '</div></details>'
+  const body = blank ? '<div class="empty"><p>可以生成整本讲稿，或先手写这一页。</p>' +
+    (provider.isLocal ? primary('plan:'+books.indexOf(book),'整本备课','Sparkles'):'') +
+    btn('edit','手写本页','chip') + '</div>' :
+    (mode==='full' ? parentCue(p):'') + guidedLines(p) +
+    (['full','pair'].includes(mode) && p.question ? '<details class="inlineTalk"><summary>邀请孩子参与</summary>'+pageInteraction(p)+'</details>' : '') +
+    bridgeBox(p) + (mode==='full' || mode==='pair' ? renderVocab(p.vocab):'')
+  return '<div class="script"><div class="row scriptHead"><h2>'+icon('Sparkles',17)+title+'</h2><div class="grow"></div>' +
+    (blank?'':helpSelect(p)+playBtn('all')) + ib('edit','SquarePen','编辑本页讲稿、细节与互动',18,'edit') +
+    '</div>' + (!blank && stateTools.needsSupport(p) ? assistButton(book,idx):'') + body + '</div>' + orig
 }
 
 function toolbox() {
@@ -426,7 +288,7 @@ function VariantB() {
     .join('')}</aside><div>${book.pages
     .map((s, i) => {
       const p = page(i)
-      return `<article id="story${i}">${btn('open:' + i, art(book, i), 'crop', '打开第 ' + (i + 1) + ' 页')}<div><h3>${i + 1} · ${esc(p.title)}</h3><p lang="en">${esc(p.line || '点击编辑讲稿')}</p><small>${esc(p.bridge)}</small><div class="row">${btn('open:' + i, '本页备课' + icon('ArrowUpRight', 16), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></div></article>`
+      return `<article id="story${i}">${btn('open:' + i, art(book, i), 'crop', '打开第 ' + (i + 1) + ' 页')}<div><h3>${i + 1} · ${esc(p.title)}</h3>${shortPreview(p,true)}<small>${esc(p.bridge)}</small><div class="row">${btn('open:' + i, '本页备课' + icon('ArrowUpRight', 16), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></div></article>`
     })
     .join('')}</div></div>`
 }
@@ -435,7 +297,7 @@ function VariantC() {
   return `<div class="grid storyboard">${book.pages
     .map((s, i) => {
       const p = page(i)
-      return `<article class="scene ${i === idx ? 'chosen' : ''}">${btn('open:' + i, art(book, i) + '<b>' + (i + 1) + ' · ' + esc(p.title) + '</b><p>' + esc((p.line || '').split('\n')[0] || '写下本页讲稿') + '</p>', 'cardMain', '打开第 ' + (i + 1) + ' 页')}<div class="row">${btn('open:' + i, '本页备课' + icon('ArrowUpRight', 15), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></article>`
+      return `<article class="scene ${i === idx ? 'chosen' : ''}">${btn('open:' + i, art(book, i) + '<b>' + (i + 1) + ' · ' + esc(p.title) + '</b>' + shortPreview(p,false), 'cardMain', '打开第 ' + (i + 1) + ' 页')}<div class="row">${btn('open:' + i, '本页备课' + icon('ArrowUpRight', 15), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></article>`
     })
     .join('')}</div>`
 }
@@ -465,16 +327,17 @@ function readCountFor(bookId) {
 function library() {
   const totalReads = (state.history || []).length
   return `<section class="bar"><h1>我的绘本馆</h1><div class="row actions">
+  ${btn('favorites', icon('Heart',17)+'<span>常用表达</span>','ghost','常用表达')}
   ${btn('history', icon('Calendar', 17) + '<span>共读记录' + (totalReads ? ' (' + totalReads + ')' : '') + '</span>', 'ghost', '查看共读打卡记录')}
   ${provider.isLocal ? primary('upload', '添加绘本', 'Plus') : ''}
   </div></section>
   <div class="grid shelves">${books
     .map((b, i) => {
       const count = readCountFor(b.id)
-      const statusText = b.prepResume
+      const statusText = unsaved.has(b.id) ? '讲稿未保存' : hasProgress(b)
         ? '备课待续（已存 ' + (b.prepResume.pages?.length || 0) + ' 页）'
         : state.pos[b.id] != null
-          ? '上次读到第 ' + (state.pos[b.id] + 1) + ' 页'
+          ? '上次读到第 ' + (positionOf(b) + 1) + ' 页'
           : b.custom
             ? '已导入'
             : '示例绘本'
@@ -503,66 +366,27 @@ function library() {
 }
 
 function reader() {
-  const a = arrows(),
-    p = page()
-  const hasOriginal = Boolean(p.original && p.original.trim())
-  const hasVocab = Boolean(p.vocab && p.vocab.length)
-  return `<div class="reader" style="--scale:${state.font}"><div class="readbar">${btn('exit', icon('ChevronLeft') + '<span>退出陪读</span>', 'readExit')}<b>${esc(book.name)}</b><div class="row">
-  ${hasOriginal ? btn('toggleorig', icon('BookOpen', 17) + '<span>原文</span>', 'chip compactChip' + (state.showOriginal ? ' activeChip' : ''), state.showOriginal ? '隐藏绘本原文' : '显示绘本原文', `aria-pressed="${Boolean(state.showOriginal)}"`) : ''}
-  ${btn('autoread', icon('SkipForward', 16) + '<span>连读</span>', 'chip compactChip' + (state.autoRead ? ' activeChip' : ''), state.autoRead ? '关闭自动连读翻页' : '开启自动连读翻页', `aria-pressed="${Boolean(state.autoRead)}"`)}
-  ${ib('size', 'ALargeSmall', '调整字号', 21)}
-  ${ib('hide', state.show ? 'Eye' : 'EyeOff', state.show ? '隐藏中文提示' : '显示中文提示', 20)}
-  ${playBtn('all')}</div></div>
- <main data-swipe><div class="readpic">${btn('zoom', art(book, idx), 'expand', '放大书页')}</div>
- <article>
- ${hasOriginal && state.showOriginal ? `<div class="readOriginal"><small>绘本原文</small><p lang="${book.lang === '中文' ? 'zh' : 'en'}">${esc(p.original)}</p></div>` : ''}
- <div lang="${book.teachLang === 'zh' ? 'zh-CN' : 'en'}" class="readtext">${renderClickableLines(p.line || p.original || '…', 'rline', 'readLineBtn')}</div>
- ${p.bridge ? `<p class="bridge" lang="en">${esc(p.bridge)}</p>` : ''}
- ${
-   state.show
-     ? (p.hint ? '<small class="readHint">' + esc(p.hint) + '</small>' : '') +
-       (p.note ? '<p class="mynote">' + esc(p.note) + '</p>' : '') +
-       '<div class="row wrapRow">' +
-       (hasVocab
-         ? btn(
-             'extra:vocab',
-             '重点词句 ' + icon(readMore === 'vocab' ? 'Minus' : 'Plus', 14),
-             'chip',
-             '',
-             `aria-expanded="${readMore === 'vocab'}"`,
-           )
-         : '') +
-       (p.details?.length
-         ? btn(
-             'extra:detail',
-             '画面细节 ' + icon(readMore === 'detail' ? 'Minus' : 'Plus', 14),
-             'chip',
-             '',
-             `aria-expanded="${readMore === 'detail'}"`,
-           )
-         : '') +
-       (p.question
-         ? btn(
-             'extra:ask',
-             '亲子互动 ' + icon(readMore === 'ask' ? 'Minus' : 'Plus', 14),
-             'chip',
-             '',
-             `aria-expanded="${readMore === 'ask'}"`,
-           )
-         : '') +
-       '</div>' +
-       (readMore
-         ? '<div class="more">' +
-           (readMore === 'ask'
-             ? '<b>' + esc(p.question) + '</b><p>有回应　' + esc(p.yes) + '</p><p>没回应　' + esc(p.no) + '</p>'
-             : readMore === 'vocab'
-               ? renderVocab(p.vocab)
-               : p.details.map(([k, t]) => '<p><strong>' + esc(k) + '</strong>　' + esc(t) + '</p>').join('')) +
-           '</div>'
-         : '')
-     : ''
- }</article></main>
- <footer>${a[0]}<span>${idx + 1} / ${book.pages.length}</span>${idx < book.pages.length - 1 ? a[1] : btn('finish', '读完了 · 打卡', 'primary')}</footer></div>`
+  const a = arrows(), p = page(), mode = currentHelp()
+  const full = mode === 'full', pair = mode === 'pair' || full
+  const allowOriginal = p.original && pair
+  const extra = (id,text) => btn('extra:'+id,text+icon(readMore===id?'Minus':'Plus',14),'chip','','aria-expanded="'+(readMore===id)+'"')
+  const items = (pair && p.question ? extra('ask','亲子互动'):'') + (pair && p.vocab?.length ? extra('vocab','重点词句'):'') +
+    (pair && p.details?.length ? extra('detail','画面细节'):'')
+  const extraContent = readMore === 'ask' && pair ? pageInteraction(p) :
+    readMore === 'vocab' && pair ? renderVocab(p.vocab) : readMore === 'detail' && pair ? pageDetails(p):''
+  return '<div class="reader" style="--scale:'+state.font+'"><div class="readbar">'+
+    btn('exit',icon('ChevronLeft')+'<span>退出陪读</span>','readExit','退出陪读')+'<b>'+esc(book.name)+'</b><div class="row">'+
+    (allowOriginal ? btn('toggleorig',icon('BookOpen',17)+'<span>原文</span>','chip compactChip'+(state.showOriginal?' activeChip':''),'显示或隐藏原文','aria-pressed="'+state.showOriginal+'"'):'')+
+    btn('autoread',icon('SkipForward',16)+'<span>连读</span>','chip compactChip'+(state.autoRead?' activeChip':''),'自动连读翻页','aria-pressed="'+state.autoRead+'"')+
+    ib('size','ALargeSmall','调整字号',21)+helpSelect(p)+playBtn('all')+'</div></div>'+
+    '<main data-swipe><div class="readpic">'+btn('zoom',art(book,idx),'expand','放大书页')+'</div><article>'+
+    (full ? rereadCue(p) + parentCue(p):'') +
+    (allowOriginal && state.showOriginal ? '<div class="readOriginal"><small>绘本原文</small><p>'+esc(p.original)+'</p>'+translated(p.original,p.coach?.originalZh)+'</div>':'')+
+    guidedLines(p,true) + (items?'<div class="row wrapRow">'+items+'</div>':'') +
+    (extraContent?'<div class="more">'+extraContent+'</div>':'') + bridgeBox(p,mode) +
+    (full && p.note ? '<p class="mynote">'+esc(p.note)+'</p>':'') +
+    '</article></main><footer>'+a[0]+'<span>'+(idx+1)+' / '+book.pages.length+'</span>' +
+    (idx<book.pages.length-1 ? a[1]:btn('finish','读完了 · 打卡','primary'))+'</footer></div>'
 }
 
 function render(reset = false) {
@@ -650,7 +474,11 @@ function updatePlay() {
     const id = b.dataset.do.slice(10)
     b.classList.toggle('speakingLine', speakId === id)
     b.classList.toggle('playing', speakId === id)
+    b.setAttribute('aria-pressed',String(speakId === id))
+    const svg = b.querySelector('svg')
+    if (svg) svg.innerHTML = glyphs[speakId === id ? 'Pause' : 'Volume2'] || ''
   })
+  if (panel === 'practice') updatePracticeAudio()
 }
 
 function detectTextLang(text, fallback = 'en-US') {
@@ -678,7 +506,7 @@ function onSpeechComplete(finishedId) {
   }
 }
 
-async function speak(id, customText = null, customLang = null) {
+async function speak(id, customText = null, customLang = null, rate = state.speed) {
   const prev = speakId
   stopSound()
   if (prev === id) return
@@ -699,35 +527,42 @@ async function speak(id, customText = null, customLang = null) {
   updatePlay()
 
   // 优先走已配置的高拟真服务端 TTS（自动命中本地书库 MP3 缓存）
-  if (ttsState.provider !== 'system' && ttsState.ready) {
+  if (ttsState.provider !== 'system') {
     const ac = new AbortController()
     ttsAbort = ac
     try {
-      const blob = await requestServerTTS(text, lang, state.speed, book?.id || '', ac.signal)
+      const blob = await requestServerTTS(text, lang, rate, book?.id || '', ac.signal)
       if (ac.signal.aborted || speakId !== id) return
       audioUrl = URL.createObjectURL(blob)
       audioEl = new Audio(audioUrl)
       audioEl.onended = () => onSpeechComplete(id)
       audioEl.onerror = () => {
+        if (ac.signal.aborted || speakId !== id) return
         stopSound()
-        notice('音频播放失败，已切换为系统语音')
+        notice('音频无法播放，正在使用设备语音')
+        speakOnDevice(id, text, lang, rate)
       }
       await audioEl.play()
       return
     } catch (err) {
       if (ac.signal.aborted) return
-      notice((err.message || '高拟真语音暂不可用') + '，已自动回退设备语音')
+      stopSound()
+      notice((err.message || '高拟真语音暂不可用') + '，正在使用设备语音')
     } finally {
       if (ttsAbort === ac) ttsAbort = null
     }
   }
+  speakOnDevice(id, text, lang, rate)
+}
 
-  // 回退：智能优选设备与 Edge 自然语音
+function speakOnDevice(id, text, lang, rate) {
   if (!window.speechSynthesis) {
     speakId = ''
     updatePlay()
     return notice('当前浏览器不支持语音朗读')
   }
+  speakId = id
+  updatePlay()
   utter = new SpeechSynthesisUtterance(text)
   const chosenVoice = pickBestSystemVoice(lang)
   if (chosenVoice) {
@@ -736,7 +571,7 @@ async function speak(id, customText = null, customLang = null) {
   } else {
     utter.lang = lang
   }
-  utter.rate = +state.speed || 0.87
+  utter.rate = +rate || 0.87
   utter.onend = () => onSpeechComplete(id)
   utter.onerror = () => {
     speakId = ''
@@ -749,6 +584,7 @@ async function speak(id, customText = null, customLang = null) {
 
 function closeModal(force = false) {
   if (!force) {
+    if ($('#dialogform')?.inert || switchingShelf) return notice('正在保存，请稍候。')
     if (panel === 'progress' && job) {
       // 绝不因误点遮罩或 Esc 中止正在进行的生成！改为提示或后台收起
       const bar = $('#cancelJobConfirm')
@@ -770,8 +606,12 @@ function closeModal(force = false) {
       }
     }
   }
+  if (panel === 'practice') endPractice()
   if (panel === 'settings') testController?.abort()
-  if (panel === 'preview') preview = null
+  if (panel === 'preview') {
+    preview = null
+    refreshJobBadge()
+  }
   if (panel === 'zoom') zoom = 1
   if (panel === 'upload') {
     draft?.pages.forEach((p) => {
@@ -793,6 +633,8 @@ function closeModal(force = false) {
 }
 
 function popup(type, title, body, ok, wide = false) {
+  if (modal.contains($('#toast'))) document.body.appendChild($('#toast'))
+  if (panel === 'practice' && type !== 'practice') endPractice()
   panel = type
   modalDirty = false
   modal.className = wide ? 'wide' : ''
@@ -820,8 +662,8 @@ function profile() {
     '</div>'
   popup(
     'profile',
-    '孩子档案',
-    chips +
+    '家庭档案',
+    '<h3>家长英语</h3>' + parentSelect() + '<h3>孩子的听说能力</h3>' + chips +
       label('昵称', '<input name="name" maxlength="8" required value="' + esc(active.name) + '">') +
       label(
         '年龄',
@@ -943,10 +785,11 @@ function shiftZoom(incr) {
 
 function prepPlan(i) {
   if (!provider.isLocal) return notice('整本备课请在电脑端操作。')
+  if (unsaved.has(books[i]?.id)) return notice('请先重试保存这本书的讲稿。')
   const b = books[i],
-    pre = state.plans[b.id] || {}
+    pre = b.prepResume?.plan || state.plans[b.id] || {}
   closeModal(true)
-  const resumeReady = Boolean(b.prepResume && (b.prepResume.pages?.length || b.prepResume.facts?.length))
+  const resumeReady = hasProgress(b)
   popup(
     'plan',
     '整本备课',
@@ -954,8 +797,14 @@ function prepPlan(i) {
  <div class="summary prepare">${art(b, b.cover)}<div><h2>${esc(b.name)}</h2><small>${esc(b.lang)}绘本 · ${b.pages.length} 页</small><p>给 ${esc(state.name)} · ${age()} 讲故事</p></div></div>
  ${
    resumeReady
-     ? `<div class="resumeBanner"><span>检测到上次未完成的备课进度（已保存 ${b.prepResume.pages?.length || 0} / ${b.pages.length} 页）</span>${btn('resumebook:' + i, '直接从断点继续', 'primary compactBtn')}</div>`
-     : ''
+     ? `<div class="resumeBanner"><span>${esc(b.prepResume.model)} 已保存 ${b.prepResume.pages?.length || 0} / ${b.pages.length} 页讲稿。</span>${
+         resumeMatches(b, pre)
+           ? btn('resumebook:' + i, '按上次讲法继续', 'primary compactBtn')
+           : '<span>模型、家庭档案或共读进度已变化。恢复原设置可继续，也可按当前设置重新生成。</span>'
+       }</div>`
+     : b.prepResume && !resumeReady
+       ? '<p class="sub">旧版进度缺少家长讲法，请重新生成。完成前会保留原讲稿。</p>'
+       : ''
  }
  <div class="general">
  ${label(
@@ -963,7 +812,7 @@ function prepPlan(i) {
    '<select name="level">' +
      opt(
        [
-         ['auto', '跟随档案 · ' + ['启蒙', '基础', '进阶'][state.level]],
+         ['auto', '跟随孩子 · ' + ['启蒙', '基础', '进阶'][state.level]],
          [0, '启蒙 · 单词和短句'],
          [1, '基础 · 简单问答'],
          [2, '进阶 · 完整情节'],
@@ -986,6 +835,7 @@ function prepPlan(i) {
      '</select>',
  )}
  </div>
+ ${parentSelect()} ${stageCard(b)} ${assistButton(b)}
  <div class="approaches"><h3>这次想怎么讲？</h3>${[
    ['story', '先讲故事', '跟着情节走，在翻页前留一点悬念。'],
    ['detail', '多看画面', '每页多讲一个动作、表情或物品。'],
@@ -993,12 +843,12 @@ function prepPlan(i) {
  ]
    .map(
      ([val, t, d]) =>
-       `<label><input type="radio" name="style" value="${val}" ${(pre.style || 'story') === val ? 'checked' : ''}><span>${t}<small>${d}</small></span></label>`,
+       `<label><input type="radio" name="style" value="${val}" ${(resumeReady ? pre.style : stageFor(b)[2]) === val ? 'checked' : ''}><span>${t}<small>${d}</small></span></label>`,
    )
    .join('')}</div>
  ${label('补充要求（选填）', '<textarea maxlength="400" rows="2" name="preference" placeholder="比如，重点讲角色的心情，多用重复句。">' + esc(pre.preference) + '</textarea>')}
- ${scopeHint()}<p class="sub">每完成一批自动落盘；手动编辑与笔记保留，随时可单页恢复生成稿。</p>`,
-    '生成 ' + b.pages.length + ' 页讲稿',
+ ${scopeHint()}<p class="sub">每批完成后自动保存进度。手动编辑与笔记会保留。</p>`,
+    (resumeReady ? '重新生成 ' : '生成 ') + b.pages.length + ' 页讲稿',
   )
 }
 
@@ -1073,28 +923,12 @@ function refreshManageQueue() {
 }
 
 function buildPrintHtml(b) {
-  const escHtml = esc
-  const rows = b.pages
-    .map((_, i) => {
-      const p = page(i, b)
-      return `<section class="printPage">
-        <h3>第 ${i + 1} 页 · ${escHtml(p.title)}</h3>
-        ${p.original ? `<p class="pOrig"><strong>原文：</strong>${escHtml(p.original)}</p>` : ''}
-        <p class="pScript">${escHtml(p.line).replaceAll('\n', '<br>')}</p>
-        ${p.vocab?.length ? `<p class="pMeta"><strong>词句：</strong>${p.vocab.map((v) => `${escHtml(v.word)}${v.phonetic ? ' ' + escHtml(v.phonetic) : ''}（${escHtml(v.meaning)}）`).join('；')}</p>` : ''}
-        ${p.bridge || p.hint ? `<p class="pMeta"><strong>翻页提示：</strong>${escHtml(p.bridge)} ${p.hint ? '— ' + escHtml(p.hint) : ''}</p>` : ''}
-        ${p.question ? `<p class="pMeta"><strong>互动提问：</strong>${escHtml(p.question)}（有回应：${escHtml(p.yes)}｜没回应：${escHtml(p.no)}）</p>` : ''}
-        ${p.note ? `<p class="pMeta"><strong>笔记：</strong>${escHtml(p.note)}</p>` : ''}
-      </section>`
-    })
-    .join('')
-  return `<div class="printDoc">
-    <h1>${escHtml(b.name)} · 亲子共读小抄</h1>
-    <p class="pSummary">${escHtml(b.summary || '')}</p>
-    ${b.goal ? `<p class="pMeta"><strong>共读目标：</strong>${escHtml(b.goal)}</p>` : ''}
-    ${b.words?.length ? `<p class="pMeta"><strong>重复句型：</strong>${b.words.map(escHtml).join(' ｜ ')}</p>` : ''}
-    ${rows}
-  </div>`
+  return '<div class="printDoc"><h1>'+esc(b.name)+' · 亲子共读小抄</h1>' +
+    stateTools.handout(b,state).map(section=>'<section class="printPage"><table><colgroup><col><col><col></colgroup>'+
+      '<thead><tr><th colspan="3">'+esc(section.title)+'</th></tr></thead><tbody>'+
+      section.rows.map(([k,t,zh])=>'<tr><th scope="row">'+esc(k)+'</th>'+
+        (zh && zh!==t?'<td>'+esc(t)+'</td><td class="pZh">'+esc(zh)+'</td>':'<td colspan="2">'+esc(t)+'</td>')+
+      '</tr>').join('')+'</tbody></table></section>').join('')+'</div>'
 }
 
 function exportBookModal(i) {
@@ -1117,6 +951,7 @@ function finishBookModal() {
     'finish',
     '读完啦！记录本次共读',
     `<div class="summary prepare">${art(book, book.cover)}<div><h3>${esc(book.name)}</h3><small>与 ${esc(state.name)} 完成了全部 ${book.pages.length} 页共读</small></div></div>
+    ${familyBlock(book,true,false)}
     ${label('留一句共读小记（选填）', '<textarea name="memo" rows="2" maxlength="200" placeholder="比如：超喜欢泡泡澡那页，自己跟读了 Never mind！"></textarea>')}
     <p class="sub">保存后会记入「共读记录」，下次打开默认从第 1 页开始。</p>`,
     '完成打卡',
@@ -1140,7 +975,7 @@ function historyModal() {
 
 function upload() {
   fileTargetMode = 'upload'
-  draft = { name: '', lang: '中文', pages: [] }
+  draft = { id: 'local-' + Date.now(), name: '', lang: '中文', pages: [] }
   popup(
     'upload',
     '添加绘本',
@@ -1261,6 +1096,7 @@ async function pdfPages(file, maxRemaining, onProgress) {
 }
 
 async function importFiles(files) {
+  if ($('#dialogform')?.inert) return notice('正在保存，请稍候。')
   const isManage = fileTargetMode === 'manage'
   const target = isManage ? manageDraft : draft
   if (!target) return
@@ -1360,59 +1196,119 @@ modal.addEventListener('input', () => {
   if (panel === 'edit' || panel === 'manage') modalDirty = true
 })
 
-async function reloadShelfFromDisk() {
-  try {
-    const [srvState, shelfData] = await Promise.all([fetchServerState(), fetchShelfBooks()])
-    if (srvState && Object.keys(srvState).length) {
-      Object.assign(state, srvState)
-      syncProfiles()
-    }
-    if (shelfData.folder) provider.shelfPath = shelfData.folder
-    // Reset custom books list while preserving built-ins
-    books.splice(2)
-    for (const b of shelfData.books || []) {
-      const builtIn = books.find((entry) => entry.id === b.id)
-      if (builtIn) Object.assign(builtIn, b)
-      else books.push(b)
-    }
-    const id = params.get('book') || state.currentBook
-    book = books.find((b) => b.id === id) || books[0]
-    idx = Math.max(0, Math.min(state.pos[book.id] ?? 0, book.pages.length - 1))
-    local = true
-  } catch {
-    notice('无法读取本机书库，请检查存储位置。')
+function loadSnapshot(data, background = false) {
+  const switching = Boolean(shelfId && data.shelfId !== shelfId)
+  if (switching) {
+    stopSound()
+    lastEdit = preview = retry = null
+    tab = 0
+    readMore = ''
+    view = 'library'
   }
+  const oldId = book.id
+  shelfId = data.shelfId
+  shelfVersion = data.version
+  syncConflict = null
+  reloadReason = ''
+  provider.shelfPath = data.folder || ''
+  state = data.state
+  savedState = structuredClone(state)
+  if (!background || switching) {
+    const layout = !switching && params.get('variant')
+    variant = Object.hasOwn(modes, layout) ? layout : Object.hasOwn(modes, state.layout) ? state.layout : 'A'
+  }
+  books.splice(0, books.length, ...structuredClone(examples))
+  for (const item of data.books) {
+    const b = bindImages(item, shelfId)
+    const builtin = books.find((entry) => entry.id === b.id)
+    if (builtin) Object.assign(builtin, b)
+    else books.push(b)
+  }
+  const id = switching ? state.currentBook : background ? oldId : params.get('book') || state.currentBook
+  book = books.find((b) => b.id === id) || books[0]
+  if (background && oldId !== book.id) view = 'library'
+  idx = positionOf(book)
+  if (lastEdit && lastEdit.key !== pageKey()) lastEdit = null
+  markPersistence('saved')
   render()
 }
 
+async function reloadShelfFromDisk() {
+  try {
+    const data = await readShelf()
+    loadSnapshot(data)
+    return data
+  } catch (e) {
+    markPersistence('failed', e.message || '无法读取书库，请检查存储位置。')
+    throw e
+  }
+}
+
+let checkingShelf = false
+function canRefreshShelf() {
+  return !document.hidden && !modal.open && !job && !preview && !switchingShelf && !writingBooks && !speakId &&
+    !unsaved.size && !saving && saveStatus === 'saved' && document.activeElement?.id !== 'note'
+}
+
+// 空闲时只读取版本号，已有输入、对话框和正在播放的句子不被远程更新打断。
+async function refreshCompanion() {
+  if (checkingShelf || !canRefreshShelf()) return
+  checkingShelf = true
+  const scope = shelfId, revision = shelfVersion
+  try {
+    const r = await fetch('/api/shelf/changes')
+    if (!r.ok) throw Error('请重新连接电脑端书库')
+    const latest = await r.json()
+    if (!provider.isLocal && $('.lanChip span')) $('.lanChip span').textContent = '陪读同步中'
+    if (latest.shelfId === scope && latest.version === revision) return
+    const data = await readShelf()
+    if (canRefreshShelf() && shelfId === scope && shelfVersion === revision) {
+      loadSnapshot(data, true)
+    }
+  } catch {
+    if (!provider.isLocal && $('.lanChip span')) $('.lanChip span').textContent = '等待重新连接'
+  } finally {
+    checkingShelf = false
+  }
+}
+
 async function restoreBooks() {
-  await Promise.all([statusRequest, ttsStatusRequest])
-  await reloadShelfFromDisk()
-  // 如果当前书库为空且旧浏览器 IndexedDB 有历史书，自动静默迁入统一书库
-  if (provider.isLocal && books.length <= 2) {
-    const legacy = await readLegacyIndexedDB()
-    if (legacy.length) {
-      let migrated = 0
-      for (const b of legacy) {
-        if (!b?.id || books.some((x) => x.id === b.id)) continue
-        try {
+  try {
+    stateTools = await import('./state.mjs')
+    state ||= stateTools.normalizeState()
+    await Promise.all([statusRequest, ttsStatusRequest])
+    const data = await reloadShelfFromDisk()
+    if (provider.isLocal && data.defaultShelf && books.length <= 2) {
+      // 旧浏览器书籍只迁入默认书库一次，不会因为打开空目录而重复搬入。
+      const flag = 'picture-book-studio:imported'
+      let imported = false
+      try { imported = localStorage.getItem(flag) === 'yes' } catch {}
+      if (!imported) {
+        const legacy = await readLegacyIndexedDB()
+        let migrated = 0
+        for (const b of legacy) {
+          if (!b?.id || books.some((x) => x.id === b.id)) continue
           const saved = await saveShelfBook(b)
           books.push(saved)
           migrated++
-        } catch {}
-      }
-      if (migrated) {
-        render()
-        notice(`已自动将旧浏览器里的 ${migrated} 本绘本迁入统一本地书库`)
+        }
+        try { localStorage.setItem(flag, 'yes') } catch {}
+        if (migrated) {
+          render()
+          notice('已从旧版浏览器迁入 ' + migrated + ' 本绘本')
+        }
       }
     }
+  } catch (e) {
+    if (!savedState) root.innerHTML = '<main class="wrap workspace"><p>书库暂时无法打开。</p>' + btn('settings:library', '检查书库位置', 'ghost') + '</main>'
+    markPersistence('failed', e.message || '无法读取本机书库。')
   }
 }
 
 function setPage(i) {
   stopSound()
   idx = Math.max(0, Math.min(i, book.pages.length - 1))
-  state.pos[book.id] = idx
+  state.pos[book.id] = stateTools.pageId(book.pages[idx], idx)
   state.currentBook = book.id
   save()
   readMore = ''
@@ -1428,22 +1324,40 @@ function openBook(b) {
   book = b
   tab = 0
   view = 'work'
-  setPage(state.pos[b.id] ?? 0)
+  setPage(positionOf(b))
   render(true)
 }
 
 modal.addEventListener('submit', async (e) => {
   e.preventDefault()
+  if (e.target.inert) return
   const form = new FormData(e.target),
     f = Object.fromEntries(form),
     kind = panel
+  e.target.inert = true
+  try {
+    await submitForm(kind, f)
+  } finally {
+    e.target.inert = false
+  }
+})
 
+async function submitForm(kind, f) {
+  if (kind === 'assist') {
+    const b = books[+f.book]
+    return prepareBook(b, { assist:true, only:f.only == null ? null : +f.only, level:b.level ?? 'auto',
+      style:state.plans[b.id]?.style || 'story', teachLang:b.teachLang || 'en' })
+  }
   if (kind === 'preview') return applyPage()
   if (kind === 'plan') return prepareBook(books[+f.book], f, false, false)
   if (kind === 'adjust') return prepareBook(book, f, true, false)
 
   if (kind === 'profile') {
     if (!f.name.trim()) return notice('请填写昵称')
+    if (f.parentLevel != null && +f.parentLevel !== state.parentLevel) {
+      state.parentLevel = +f.parentLevel
+      state.helpMode = 'auto'
+    }
     syncProfiles()
     const active = state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0]
     Object.assign(active, {
@@ -1457,6 +1371,11 @@ modal.addEventListener('submit', async (e) => {
   } else if (kind === 'edit') {
     if (!f.text.trim()) return notice('请先写一段讲稿')
     remember()
+    const prior = page()
+    const spoken = Object.fromEntries(['question','yes','no','bridge'].map(k =>
+      [k,(f[k] ?? prior[k] ?? '').trim()]))
+    // 原本没写的接话可以补齐，家长主动删掉的要一直留空，直到手动重新填入。
+    const omitted = Object.keys(spoken).filter(k => !spoken[k] && (prior[k] || edit().omitted?.includes(k)))
     const parsedDetails = String(f.detailsRaw || '')
       .split('\n')
       .map((line) => line.trim())
@@ -1467,25 +1386,20 @@ modal.addEventListener('submit', async (e) => {
         return cut > 0 ? [line.slice(0, cut).trim(), line.slice(cut + 1).trim()] : ['画面细节', line]
       })
     change({
-      title: f.title?.trim() || page().title,
+      title: f.title?.trim() || prior.title,
       original: f.original ?? '',
       text: f.text.trim(),
-      bridge: f.bridge ?? '',
       hint: f.hint ?? '',
-      details: parsedDetails.length ? parsedDetails : page().details,
-      question: f.question ?? page().question,
-      yes: f.yes ?? page().yes,
-      no: f.no ?? page().no,
+      details: parsedDetails.length ? parsedDetails : prior.details,
+      ...spoken, omitted,
     })
   } else if (kind === 'editmeta') {
     const b = books[+f.index]
     if (!b || !f.name.trim()) return notice('请填写书名')
-    b.name = f.name.trim()
-    b.lang = f.lang
-    b.cover = Math.max(0, Math.min(+f.cover || 0, b.pages.length - 1))
+    const next = { ...b, name: f.name.trim(), lang: f.lang, cover: Math.max(0, Math.min(+f.cover || 0, b.pages.length - 1)) }
     try {
-      const saved = await saveShelfBook(b)
-      Object.assign(b, saved)
+      const saved = await saveShelfBook(next)
+      replaceBook(b, saved)
       closeModal(true)
       render()
       notice('绘本信息已更新')
@@ -1498,15 +1412,16 @@ modal.addEventListener('submit', async (e) => {
     const b = books[i]
     if (!b || !b.custom) return
     try {
-      const res = await deleteShelfBook(b.id)
+      const res = await deleteShelfBook(b)
       books.splice(i, 1)
       if (res.state) {
-        Object.assign(state, res.state)
-        syncProfiles()
+        state = stateTools.normalizeState(res.state, books)
+        savedState = structuredClone(state)
+        lastEdit = null
       }
       if (book.id === b.id) {
         book = books[0]
-        idx = state.pos[book.id] ?? 0
+        idx = positionOf(book)
         view = 'library'
       }
       closeModal(true)
@@ -1535,14 +1450,20 @@ modal.addEventListener('submit', async (e) => {
           title: p.title || '第 ' + (pi + 1) + ' 页',
         })),
       }
-      const saved = await saveShelfBook(nextBook)
-      Object.assign(b, saved)
-      idx = Math.max(0, Math.min(idx, b.pages.length - 1))
-      state.pos[b.id] = idx
-      save()
+      const selected = stateTools.pageId(b.pages[idx], idx)
+      const kept = new Set(nextBook.pages.map((p) => p.pageId))
+      const removed = b.pages.map((p) => p.pageId).filter((id) => !kept.has(id))
+      if (!(await flushState())) throw Error(saveError || '笔记未保存，请重试。')
+      const saved = await saveShelfBook(nextBook, removed)
+      replaceBook(b, saved)
+      lastEdit = null
+      const nextIndex = b.pages.findIndex((p) => p.pageId === selected)
+      idx = nextIndex >= 0 ? nextIndex : Math.min(idx, b.pages.length - 1)
+      state.pos[b.id] = b.pages[idx].pageId
+      const confirmed = await save(true)
       closeModal(true)
       render()
-      notice('书页改动已保存')
+      if (confirmed) notice('书页改动已保存')
     } catch (err) {
       notice(err.message)
       if (submitBtn) {
@@ -1561,18 +1482,20 @@ modal.addEventListener('submit', async (e) => {
       String(today.getDate()).padStart(2, '0')
     state.history = Array.isArray(state.history) ? state.history : []
     state.history.push({
+      id: 'read-' + Date.now() + '-' + Math.random().toString(36).slice(2),
       bookId: book.id,
       bookName: book.name,
       child: state.name,
+      profileId: state.activeProfile,
       date: stamp,
       note: String(f.memo || '').trim().slice(0, 200),
     })
     setPage(0)
-    save(true)
+    const confirmed = await save(true)
     closeModal(true)
     view = 'library'
     render(true)
-    notice('已打卡！累计共读 ' + readCountFor(book.id) + ' 次')
+    if (confirmed) notice('已打卡！累计共读 ' + readCountFor(book.id) + ' 次')
     return
   } else if (kind === 'upload') {
     if (!draft?.pages.length || pendingFiles) return
@@ -1583,7 +1506,7 @@ modal.addEventListener('submit', async (e) => {
       submitBtn.textContent = '正在保存到书库…'
     }
     const b = {
-      id: 'local-' + Date.now(),
+      id: draft.id,
       name: f.name.trim(),
       lang: f.lang,
       custom: true,
@@ -1592,7 +1515,6 @@ modal.addEventListener('submit', async (e) => {
     }
     try {
       const saved = await saveShelfBook(b)
-      draft = null
       closeModal(true)
       books.push(saved)
       openBook(saved)
@@ -1607,11 +1529,11 @@ modal.addEventListener('submit', async (e) => {
     return
   }
 
-  save(true)
+  const confirmed = await save(true)
   closeModal(true)
   render()
-  notice(local ? '已保存在本机' : '本次修改仅在当前页面有效')
-})
+  if (confirmed) notice('已保存到书库')
+}
 
 modal.addEventListener('cancel', (e) => {
   e.preventDefault()
@@ -1630,7 +1552,6 @@ modal.addEventListener('click', (e) => {
 root.oninput = (e) => {
   if (e.target.id === 'note') {
     change({ note: e.target.value })
-    $('#notestatus').textContent = local ? '已保存在本机' : '仅本次有效'
   }
 }
 
@@ -1650,7 +1571,7 @@ function cycle(n) {
   switchLayout(Object.keys(modes)[(Object.keys(modes).indexOf(variant) + n + 3) % 3])
 }
 
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   const titleEl = e.target.closest('.shelfTitle[data-do]')
   if (titleEl) {
     const idxBook = +titleEl.dataset.do.split(':')[1]
@@ -1664,9 +1585,59 @@ document.addEventListener('click', (e) => {
     v = parts.slice(1).join(':'),
     i = +v
 
-  if (a !== 'speak' && a !== 'speakline' && speakId) stopSound()
+  if (a === 'speakline' && recording?.busy) return notice('结束跟读后再听示范。')
+  if (a === 'speakline') recording?.player?.pause()
+  if (a !== 'speak' && a !== 'speakline' && !(a==='train' && ['play','slow'].includes(v)) && (speakId || autoReadTimer)) stopSound()
+
+  if (['manage', 'delbook', 'editmeta'].includes(a) &&
+      (jobInfo?.book === books[i] || preview?.target === books[i] || unsaved.has(books[i]?.id))) {
+    return notice('请先完成这本书的备课或保存讲稿。')
+  }
 
   switch (a) {
+    case 'answer':
+      toggleAnswer(b,v)
+      break
+    case 'assist': {
+      const [bi,only] = v.split(':')
+      confirmAssist(books[+bi],only==null ? null : +only)
+      break
+    }
+    case 'learn':
+      openPractice(a,Number.isInteger(i)?i:v)
+      break
+    case 'practice':
+    case 'favorites':
+    case 'life':
+      openPractice(a,i)
+      break
+    case 'train':
+      await trainingAction(v)
+      break
+    case 'reviewreload':
+      reviewReload()
+      break
+    case 'confirmreload':
+      await reloadLatest()
+      break
+    case 'resolve':
+      showConflicts()
+      break
+    case 'keeplocal':
+    case 'keepremote':
+      await resolveConflicts(a === 'keeplocal')
+      break
+    case 'resave':
+      if (!savedState) return restoreBooks()
+      if (await retryWrites()) {
+        if (panel === 'failed') closeModal(true)
+        render()
+        notice('已保存到书库')
+      }
+      break
+    case 'showpreview':
+      showPreview()
+      break
     case 'work':
     case 'library':
       view = a
@@ -1678,7 +1649,7 @@ document.addEventListener('click', (e) => {
     case 'readbook':
       book = books[i]
       view = 'read'
-      idx = Math.max(0, Math.min(state.pos[book.id] ?? 0, book.pages.length - 1))
+      idx = positionOf(book)
       readMore = ''
       render(true)
       break
@@ -1708,8 +1679,6 @@ document.addEventListener('click', (e) => {
     case 'abortjob':
       if (job) {
         job.abort()
-        job = null
-        jobInfo = null
       }
       closeModal(true)
       refreshJobBadge()
@@ -1752,11 +1721,6 @@ document.addEventListener('click', (e) => {
       save()
       render()
       notice(state.autoRead ? '已开启自动连读翻页，点朗读即可自动往后读' : '已关闭自动连读')
-      break
-    case 'hide':
-      state.show = !state.show
-      save()
-      render()
       break
     case 'size':
       state.font = state.font === 1 ? 1.2 : state.font === 1.2 ? 1.4 : state.font === 1.4 ? 0.85 : 1
@@ -1851,7 +1815,7 @@ document.addEventListener('click', (e) => {
       speak(v)
       break
     case 'speakline':
-      speak(v, b.dataset.text || '')
+      speak(v, b.dataset.text || '', null, v.startsWith('missed') ? .65 : state.speed)
       break
     case 'edit':
       if (v) setPage(i)
@@ -1876,7 +1840,7 @@ document.addEventListener('click', (e) => {
       adjust(a)
       break
     case 'undo':
-      if (lastEdit) {
+      if (lastEdit && lastEdit.key === pageKey()) {
         state.edits[lastEdit.key] = { ...lastEdit.entry, note: edit().note }
         lastEdit = null
         save()
@@ -1905,24 +1869,29 @@ document.addEventListener('click', (e) => {
       closeModal(true)
       const sheet = $('#printSheet')
       sheet.innerHTML = buildPrintHtml(target)
-      window.print()
+      if (nativeBridge) {
+        try { await nativeCall('printSheet') } catch { notice('未能打开打印面板，请重试或导出文档。') }
+      } else window.print()
       break
     }
     case 'downloadmd': {
+      if (!(await flushState()) || unsaved.has(books[i]?.id)) return notice('请先保存当前修改再导出。')
       const target = books[i]
       if (!target) break
       if (target.custom) {
         const aLink = document.createElement('a')
-        aLink.href = `/api/shelf/books/${encodeURIComponent(target.id)}/export`
+        aLink.href = `/api/shelf/books/${encodeURIComponent(target.id)}/export?shelf=${shelfId}`
         aLink.download = `${target.name}-共读小抄.md`
         aLink.click()
       } else {
-        const lines = [`# ${target.name}`, '', target.summary || '', '']
-        target.pages.forEach((_, pi) => {
-          const p = page(pi, target)
-          lines.push(`## 第 ${pi + 1} 页 · ${p.title}`, '', p.original ? `**原文**：${p.original}` : '', p.line, '', p.bridge ? `> ${p.bridge}` : '', '')
-        })
-        const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+        const text = stateTools.formatBookMarkdown(target,state)
+        if (nativeBridge) {
+          const saved = await nativeCall('saveSheet',{ text, title:target.name }).catch(()=>false)
+          closeModal(true)
+          if (saved) notice('共读小抄已保存')
+          break
+        }
+        const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
         const url = URL.createObjectURL(blob)
         const aLink = document.createElement('a')
         aLink.href = url
@@ -1969,6 +1938,7 @@ document.addEventListener('click', (e) => {
       if (manageDraft.pages.length > 1) {
         const [removed] = manageDraft.pages.splice(i, 1)
         if (removed?.src?.startsWith('blob:')) URL.revokeObjectURL(removed.src)
+        if (manageDraft.cover > i) manageDraft.cover--
         if (manageDraft.cover >= manageDraft.pages.length) manageDraft.cover = manageDraft.pages.length - 1
         modalDirty = true
         refreshManageQueue()
@@ -2044,4 +2014,32 @@ if (window.speechSynthesis) {
   window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices?.()
 }
 
+function closeWarning() {
+  if (writingBooks || switchingShelf) return '正在写入书库，建议等保存完成后再退出。'
+  if (unsaved.size || (savedState && saveStatus !== 'saved')) return '有修改未能写入书库，请返回工作台重试保存。'
+  if (job) return '备课还在进行。退出后只保留已保存的进度。'
+  if (modalDirty || preview || draft?.pages?.length || pendingFiles) return '还有未确认的修改，退出后这些内容将丢失。'
+  return ''
+}
+
+async function prepareForClose() {
+  if (savedState) {
+    await Promise.race([flushState(), new Promise((resolve) => setTimeout(resolve, 5000))])
+  }
+  return closeWarning()
+}
+
+window.addEventListener('focus', refreshCompanion)
+window.addEventListener('pagehide', flushState)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushState()
+  else refreshCompanion()
+})
+window.addEventListener('beforeunload', (e) => {
+  if (closeWarning()) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+})
+setInterval(refreshCompanion, 3000)
 restoreBooks()
