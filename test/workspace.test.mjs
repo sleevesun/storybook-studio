@@ -1,3 +1,4 @@
+import './isolated-shelf.mjs'
 import { family, coach } from './guide-fixtures.mjs'
 // 工作台事件回归。替换浏览器输入与模型响应，书库、HTTP 和流式备课均走实际实现。
 import test from 'node:test'
@@ -63,7 +64,7 @@ async function workspace(t) {
     }
     return fetch(base + path, { ...opts, headers: { Origin: base, ...opts.headers } })
   }
-  async function client() {
+  async function client(speechSynthesis) {
     const events = {}, popup = {}, elements = {
       '#app': { addEventListener() {} }, '#files': {}, '#notestatus': {}, '#saveWarning': {},
       '#toast': { classList: { add() {}, remove() {} } },
@@ -75,7 +76,8 @@ async function workspace(t) {
       body: { appendChild() {} }, documentElement: { dataset: {} }, addEventListener: (k, fn) => events[k] = fn,
     }
     const ctx = vm.createContext({
-      document, window: { scrollTo() {}, addEventListener() {} }, URLSearchParams, URL, Blob, AbortController, structuredClone,
+      document, window: { scrollTo() {}, addEventListener() {}, speechSynthesis }, speechSynthesis,
+      URLSearchParams, URL, Blob, AbortController, structuredClone,
       setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, setInterval() {}, location: { search: '', href: base },
       console, fetch: fetchLocal, TextDecoderStream, localStorage: { getItem: () => null, setItem() {} },
       FormData: class { constructor(entries) { return entries } },
@@ -283,6 +285,25 @@ test('导入中途保存失败可预览并复用原图，成功后只留一本�
   assert.equal((await shelf.getBook('local-303')).pages.length, 1)
   assert.equal((await shelf.listBooks()).length, 3)
   await assert.rejects(fetch(src))
+})
+
+test('Edge 异步返回英语音色时刷新已打开的选择框，保留用户选择', async t => {
+  const { client } = await workspace(t)
+  const voices = [{ name: '中文', lang: 'zh-CN' }]
+  const speech = { getVoices: () => voices }
+  const { run, elements } = await client(speech)
+  const select = elements['#sysVoiceSelect'] = {}
+  const hint = elements['#sysVoiceHint'] = {}
+  run("state.ttsVoice = 'en-test'")
+  speech.onvoiceschanged()
+  assert.match(hint.textContent, /英语音色/)
+  voices.push({ voiceURI: 'en-test', name: 'Test English', lang: 'en-US' })
+  speech.onvoiceschanged()
+  assert.match(select.innerHTML, /value="en-test" selected>Test English/)
+  assert.doesNotMatch(select.innerHTML, /中文/)
+  assert.equal(hint.hidden, true)
+  delete elements['#sysVoiceSelect']
+  assert.doesNotThrow(() => speech.onvoiceschanged())
 })
 
 test('音频损坏时只回退一次设备朗读，主动停止不会误播', async (t) => {

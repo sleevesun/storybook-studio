@@ -119,6 +119,21 @@ function listSystemVoices() {
     .sort((a, b) => score(b) - score(a) || a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
 }
 
+function refreshVoiceOptions() {
+  const select = $('#sysVoiceSelect')
+  if (!select) return
+  const voices = listSystemVoices().filter(v => /^en(?:-|$)/i.test(v.lang))
+  const choices = voices.map(v => [
+    v.voiceURI || v.name,
+    `${v.name} (${v.lang})${/natural|enhanced|premium|siri/i.test(v.name) ? ' ★自然' : ''}`,
+  ])
+  select.innerHTML = opt([['', '自动选择英语音色'], ...choices], state.ttsVoice || '')
+  const hint = $('#sysVoiceHint')
+  hint.hidden = voices.length > 0
+  hint.textContent = '浏览器暂未列出英语音色，将尝试使用默认语音。' +
+    (provider.isLocal && provider.platform === 'win32' ? '如试听无声，请检查 Windows 的英语语音包。' : '')
+}
+
 function pickBestSystemVoice(lang = 'en-US') {
   const voices = listSystemVoices()
   if (!voices.length) return null
@@ -584,18 +599,6 @@ async function settings(initialTab = 'model') {
 
   // ========== Tab 2: 语音与外观（完全独立，即时保存！） ==========
   const paneAudio = $('#stab-audio')
-  const voices = listSystemVoices()
-  const voiceOpts = [
-    ['', '自动优选清晰英语音色（推荐）'],
-    ...voices
-      .filter((v) => v.lang.toLowerCase().startsWith('en'))
-      .slice(0, 45)
-      .map((v) => [
-        v.voiceURI || v.name,
-        `${v.name} (${v.lang})${/natural|online|enhanced|premium|siri/i.test(v.name) ? ' ★自然' : ''}`,
-      ]),
-  ]
-
   const ttsEngineSection = localHost
     ? `<div class="sectionCard">
         <h3>${icon('Headphones', 17)}高拟真语音合成（可选，生成后自动缓存供手机/Pad 复播）</h3>
@@ -630,8 +633,10 @@ async function settings(initialTab = 'model') {
       ${label('外观主题', '<select id="themeSelect">' + opt([['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], state.theme) + '</select>')}
       ${label('朗读语速', '<select id="speedSelect">' + opt([[0.7, '慢速 (0.7×)'], [0.87, '稍慢 (0.87×)'], [1, '正常 (1.0×)'], [1.15, '稍快 (1.15×)']], state.speed) + '</select>')}
     </div>
-    <div id="sysVoiceWrap">${label('设备默认英语音色（本机/Edge 免费）', '<select id="sysVoiceSelect">' + opt(voiceOpts, state.ttsVoice || '') + '</select>')}</div>
+    <div id="sysVoiceWrap">${label('设备英语音色', '<select id="sysVoiceSelect" aria-describedby="sysVoiceHint"></select>')}
+      <small class="sub" id="sysVoiceHint" hidden></small></div>
     ${ttsEngineSection}`
+  refreshVoiceOptions()
 
   // 即时保存外观、语速、设备音色 — 永不被模型校验阻断！
   $('#themeSelect').onchange = (e) => {
@@ -662,8 +667,7 @@ async function settings(initialTab = 'model') {
       if (!meta || pid === 'system') {
         ttsArea.innerHTML =
           '<p class="sub">' +
-          esc(meta?.note || '直接使用设备原生或 Edge 浏览器自然语音。') +
-          ' 在 Windows / Mac 的 Edge 浏览器中打开时，可免费直接使用微软 Online Natural 语音。</p>'
+          esc(meta?.note || '直接使用设备或浏览器提供的语音。') + '</p>'
         return
       }
       const same = pid === ttsState.provider

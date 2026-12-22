@@ -5,6 +5,7 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -15,7 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { applyChanges, StateConflict, InvalidChange, pageId, editKey, normalizeState, migratePages } from './public/state.mjs'
 import { safeEndpoint } from './endpoints.mjs'
 import { homedir, platform } from 'node:os'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const imageFormats = {
   'image/jpeg': 'jpg',
@@ -142,10 +143,21 @@ async function readObject(path, label) {
 }
 
 function inside(parent, target) {
-  const base = resolve(parent)
-  const full = resolve(target)
-  const sep = base.endsWith('/') || base.endsWith('\\') ? '' : platform() === 'win32' ? '\\' : '/'
-  return full === base || full.startsWith(base + sep)
+  const path = relative(parent, target)
+  return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)
+}
+
+// 目标可以尚未创建，沿已有父目录解析 Windows 目录联接和符号链接。
+async function existingAncestor(path) {
+  for (;;) {
+    try {
+      return await realpath(path)
+    } catch (e) {
+      const parent = dirname(path)
+      if (e.code !== 'ENOENT' || parent === path) throw e
+      path = parent
+    }
+  }
 }
 
 export function createShelf(options = {}) {
@@ -507,7 +519,13 @@ export function createShelf(options = {}) {
 
   async function switchShelfDir(targetInput, mode = 'open') {
     if (fixedShelfDir) throw new ShelfError('当前运行模式固定了书库目录。')
-    const raw = String(targetInput || '').trim()
+    let raw = String(targetInput || '').trim()
+    if (platform() === 'win32') {
+      raw = raw.replace(/^"(.*)"$/, '$1')
+      if (raw && (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(raw) || raw.includes('"'))) {
+        throw new ShelfError('请填写文件夹的完整路径，例如 D:\\Books\\绘本搭子书库。')
+      }
+    }
     if (!raw) throw new ShelfError('请填写有效的文件夹路径。')
     const target = resolve(raw)
 
@@ -526,7 +544,7 @@ export function createShelf(options = {}) {
     if (mode === 'copy') {
       const source = resolve(await ensureShelf())
       const dest = basename(target) === '绘本搭子书库' ? target : join(target, '绘本搭子书库')
-      if (inside(source, dest)) {
+      if (inside(source, dest) || inside(await realpath(source), await existingAncestor(dest))) {
         throw new ShelfError('目标文件夹位于原书库内部，请选择其他位置。')
       }
       if (await exists(dest)) {

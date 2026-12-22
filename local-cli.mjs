@@ -5,7 +5,7 @@ import { localEndpoint } from './endpoints.mjs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { tools, executable, ServiceError, safeEnv, claudeScope } from './catalog.mjs'
+import { tools, cliCommand, executable, ServiceError, safeEnv, claudeScope } from './catalog.mjs'
 import { failure, serviceFailure } from './model-errors.mjs'
 import { runtimeById } from './runtimes.mjs'
 
@@ -75,15 +75,12 @@ const maxChars = 12 * 1024 * 1024
 
 function launch(exe, args, cwd, env, signal, id) {
   signal.throwIfAborted()
-  const useShell = isWin && /\.(cmd|bat)$/i.test(exe)
-  const child = spawn(exe, args, {
+  const child = spawn(...cliCommand(exe, args, {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: !isWin,
-    shell: useShell,
-    windowsHide: true,
-  })
+  }))
   const log = { text: '' }
   child.stderr.setEncoding('utf8').on('data', (s) => {
     log.text = (log.text + s).slice(-2800)

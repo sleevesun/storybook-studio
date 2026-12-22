@@ -1,3 +1,4 @@
+import './isolated-shelf.mjs'
 import { sampleLesson, stubRuntime } from './guide-fixtures.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -129,6 +130,46 @@ test('Windows 文件替换连续失败也不会删除旧文件', async (t) => {
   assert.ok(attempts > 1)
   assert.equal(await readFile(file, 'utf8'), 'intact')
   assert.deepEqual(await readdir(opts.dir), ['test.json'])
+})
+
+test('复制书库不能通过目录别名或盘符大小写把目标放进原书库', async t => {
+  const { dir, configDir } = await setup(t)
+  const shelf = createShelf({ configDir })
+  const source = await shelf.ensureShelf()
+  const alias = join(dir, '书库别名')
+  await fs.symlink(source, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const targets = [source, alias]
+  if (process.platform === 'win32') targets.push(source.toUpperCase())
+  // 即使边界检查回归，测试也不能真的执行递归复制。
+  const original = fs.cp
+  try {
+    fs.cp = async () => assert.fail('不应执行复制')
+    syncBuiltinESMExports()
+    for (const target of targets) {
+      await assert.rejects(shelf.switchShelfDir(join(target, '新建', '副本'), 'copy'), /原书库内部/)
+    }
+  } finally {
+    fs.cp = original
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(await readdir(source), [])
+  assert.equal(await shelf.getShelfDir(), source)
+})
+
+test('Windows 资源管理器复制的带引号路径可以切换和复制书库', { skip: process.platform !== 'win32' }, async t => {
+  const { dir, configDir } = await setup(t)
+  const shelf = createShelf({ configDir })
+  const source = join(dir, '书库 [A] & B')
+  await mkdir(source)
+  assert.equal(await shelf.switchShelfDir('  "' + source + '"  '), source)
+  await shelf.writeState({ name: '已保存' })
+  const target = join(dir, '书库 [A] & B 备份')
+  const copy = await shelf.switchShelfDir('"' + target + '"', 'copy')
+  assert.equal(copy, join(target, '绘本搭子书库'))
+  assert.equal((await shelf.readState()).name, '已保存')
+  await assert.rejects(shelf.switchShelfDir('""'), /有效/)
+  await assert.rejects(shelf.switchShelfDir('C:相对路径'), /完整路径/)
+  assert.equal(await shelf.getShelfDir(), copy)
 })
 
 test('切换目录优先于旧 Mac 设置，旧窗口写入被拒绝，错误提示指向文件夹', async (t) => {

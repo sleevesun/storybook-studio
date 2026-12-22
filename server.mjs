@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { readFile, realpath } from 'node:fs/promises'
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -839,23 +840,28 @@ export function studio({
   return server
 }
 
-if (process.argv[1] && (await realpath(process.argv[1]).catch(() => null)) === fileURLToPath(import.meta.url)) {
-  const desktop = process.env.STUDIO_DESKTOP === 'yes'
-  const port = desktop ? 0 : Number(process.env.PORT || 47631)
+export async function startStudio({ desktop = false, port = Number(process.env.PORT || 47631), lan = false } = {}) {
   const initial = (await executable('codex'))
     ? { provider: 'codex', model: tools.codex.models[0] }
     : { provider: '', model: '' }
   const server = studio({ initial, persistConfig: true })
   await server.hydrate()
   const cfg = await server.shelf.readConfig()
-  if (process.env.STUDIO_LAN === '1' || cfg.lanEnabled) {
+  // 先确认本机端口归本进程，再开启陪读，避免重复启动时留下第二个服务。
+  await once(server.listen(desktop ? 0 : port, '127.0.0.1'), 'listening')
+  if (lan || process.env.STUDIO_LAN === '1' || cfg.lanEnabled) {
     await server.startLan().catch(() => {})
   }
-  server.listen(port, '127.0.0.1', () => console.log('http://127.0.0.1:' + server.address().port + '/'))
   if (desktop) {
     process.stdin.resume()
     process.stdin.on('end', () => server.shutdown())
   }
   process.on('SIGTERM', () => server.shutdown())
   process.on('SIGINT', () => server.shutdown())
+  return server
+}
+
+if (process.argv[1] && (await realpath(process.argv[1]).catch(() => null)) === fileURLToPath(import.meta.url)) {
+  const server = await startStudio({ desktop: process.env.STUDIO_DESKTOP === 'yes' })
+  console.log('http://127.0.0.1:' + server.address().port + '/')
 }

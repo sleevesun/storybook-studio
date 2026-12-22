@@ -102,6 +102,27 @@ const folders = [
 safeEnv.PATH = folders.join(delimiter)
 if (isWin && safeEnv.Path) safeEnv.Path = safeEnv.PATH
 
+// Windows 的 npm 包装脚本需要 cmd.exe。通过环境变量一次展开路径和参数，
+// 避免 shell:true 拼接时丢掉空参数、空格、JSON 引号或再次展开路径中的 %...%。
+// 仅用于固定选项、已校验的模型 ID 和本机路径，提示词始终走标准输入。
+export function cliCommand(exe, args, options) {
+  const settings = { windowsHide: true, env: safeEnv, ...options }
+  if (!isWin || !/\.(cmd|bat)$/i.test(exe)) return [exe, args, settings]
+  if (/["\0\r\n]/.test(exe)) throw new ServiceError('命令行工具路径无效。', 'tool')
+  const quoted = args.map(arg => {
+    if (/[\0\r\n]/.test(arg) || (arg.includes('"') && /[&|<>^()]/.test(arg))) {
+      throw new ServiceError('命令行工具参数无效。', 'tool')
+    }
+    return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&') + '"'
+  })
+  const env = { ...settings.env, STUDIO_CLI_EXE: exe, STUDIO_CLI_ARGS: quoted.join(' ') }
+  return [
+    safeEnv.ComSpec || 'cmd.exe',
+    ['/d', '/v:off', '/s', '/c', '""%STUDIO_CLI_EXE%" %STUDIO_CLI_ARGS%"'],
+    { ...settings, env, windowsVerbatimArguments: true },
+  ]
+}
+
 export const tools = Object.fromEntries(runtimeDefinitions.map((runtime) => [runtime.id, { ...runtime }]))
 
 const api = (name, url, models, format = 'chat') => ({ name, url, models, format })
@@ -118,22 +139,48 @@ export const apis = {
   custom: api('其他兼容 OpenAI 的服务 / 本机代理', '', []),
 }
 
+// 从资源管理器启动时，PATH 里通常没有商店版 Codex 随包提供的 CLI。
+// 只查询当前用户安装的这个包，不依赖带版本号的 WindowsApps 目录。
+let packagedCodex
+async function findPackagedCodex() {
+  if (!safeEnv.SystemRoot) return null
+  const shell = join(safeEnv.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  try {
+    const { stdout } = await execute(shell, [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation',
+    ], { env: safeEnv, windowsHide: true, timeout: 5000 })
+    const root = stdout.trim()
+    if (!isAbsolute(root)) return null
+    const exe = join(root, 'app', 'resources', 'codex.exe')
+    await access(exe, constants.F_OK)
+    return exe
+  } catch {
+    return null
+  }
+}
+
 export async function executable(id) {
   const runtime = runtimeById[id]
   if (!runtime || runtime.transport === 'desktop-bridge') return null
   const bins = runtime.bins || []
-  const suffixes = isWin ? ['.exe', '.cmd', '.bat', ''] : ['']
+  const suffixes = isWin ? ['.exe', '.cmd', '.bat'] : ['']
   const paths = bins.flatMap((bin) =>
     folders.flatMap((folder) => suffixes.map((ext) => join(folder, bin + ext))),
   )
   if (id === 'codex' && process.env.STORYBOOK_CODEX) paths.unshift(process.env.STORYBOOK_CODEX)
   paths.push(...(runtime.extraPaths || []))
+  if (id === 'codex' && packagedCodex) paths.push(packagedCodex)
   const mode = isWin ? constants.F_OK : constants.X_OK
   for (const path of paths) {
     try {
       await access(path, mode)
       return path
     } catch {}
+  }
+  if (isWin && id === 'codex') {
+    packagedCodex = await findPackagedCodex()
+    return packagedCodex
   }
   return null
 }
@@ -215,15 +262,11 @@ export async function candidates(id) {
 
   async function read(...args) {
     try {
-      const useShell = isWin && /\.(cmd|bat)$/i.test(exe)
-      const r = await execute(exe, args, {
+      const r = await execute(...cliCommand(exe, args, {
         cwd,
-        env: safeEnv,
         timeout: 10000,
         maxBuffer: 8 * 1024 * 1024,
-        shell: useShell,
-        windowsHide: true,
-      })
+      }))
       return r.stdout
     } catch (e) {
       const err = new ServiceError(outputOf(e) || '命令执行失败')

@@ -8,7 +8,7 @@ export const ttsProviders = {
     requiresKey: false,
     voices: [],
     models: [],
-    note: '直接使用当前设备的系统或 Edge 自然语音，完全免费，零配置。',
+    note: '可用音色由设备和浏览器提供。Edge 的在线自然语音需要联网。',
   },
   azure: {
     id: 'azure',

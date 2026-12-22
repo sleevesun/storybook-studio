@@ -2204,6 +2204,19 @@ dialog.zoom[open] {
     gap: 10px;
   }
 }
+/* 较矮的桌面窗口会按高度收窄工作区，以工具栏的实际宽度给书名留出空间。 */
+@media (min-width: 1041px) {
+  .bar:has(.nameRow) {
+    container: bookbar / inline-size;
+  }
+  @container bookbar (max-width: 1260px) {
+    .nameRow { gap: 8px; }
+    .nameRow h1 { font-size: 22px; }
+    .layouts button, .actions button { padding-inline: 10px; }
+    .layouts button svg { display: none; }
+    .actions { gap: 7px; }
+  }
+}
 @media (max-width: 1040px) {
   .layouts button {
     padding: 0 9px;

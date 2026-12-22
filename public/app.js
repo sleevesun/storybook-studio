@@ -125,7 +125,7 @@ function renderHeader() {
 
 function titlebar() {
   const hasResume = hasProgress(book) && !unsaved.has(book.id)
-  return `<section class="bar"><div class="nameRow">${ib('library', 'ArrowLeft', '返回绘本馆', 21, 'back')}<h1>${esc(book.name)}</h1>
+  return `<section class="bar"><div class="nameRow">${ib('library', 'ArrowLeft', '返回绘本馆', 21, 'back')}<h1 title="${esc(book.name)}">${esc(book.name)}</h1>
  <span class="saved">${icon(savedLabel() === '已保存' ? 'CircleCheck' : 'Info', 15)}${savedLabel()}</span></div>${layoutPicker()}<div class="row actions">
  ${provider.isLocal && book.custom ? btn('manage:' + books.indexOf(book), icon('Layers', 17) + '<span>书页</span>', 'ghost manageBtn', '管理书页（排序、删页、补页、设封面）') : ''}
  ${provider.isLocal ? btn('plan:' + books.indexOf(book), icon('Sparkles', 17) + '<span>' + (hasResume ? '续跑备课' : '整本备课') + '</span>', 'ghost prepareBtn', '整本备课') : ''}
@@ -2011,7 +2011,7 @@ root.addEventListener(
 // Warm up system speech voice list asynchronously (Chrome/Safari/Edge populate voices async)
 if (window.speechSynthesis) {
   window.speechSynthesis.getVoices?.()
-  window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices?.()
+  window.speechSynthesis.onvoiceschanged = refreshVoiceOptions
 }
 
 function closeWarning() {

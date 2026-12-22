@@ -1,3 +1,4 @@
+import './isolated-shelf.mjs'
 import { family, coach, stubRuntime, sampleLesson } from './guide-fixtures.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'

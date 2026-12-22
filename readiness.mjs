@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual, promisify } from 'node:util'
-import { apis, claudeScope, executable, safeEnv, ServiceError, tools } from './catalog.mjs'
+import { apis, claudeScope, cliCommand, executable, ServiceError, tools } from './catalog.mjs'
 import { serviceFailure } from './model-errors.mjs'
 import { prepare } from './lessons.mjs'
 import { createShelf } from './shelf.mjs'
@@ -29,10 +29,9 @@ async function inspect(id, args, signal, stage) {
   if (!exe) throw new ServiceError('没有找到 ' + tools[id].name + '，请安装后重新检测。', 'tool')
   const cwd = await mkdtemp(join(tmpdir(), 'storybook-check-'))
   try {
-    const { stdout } = await run(exe, args, {
-      cwd, env: safeEnv, signal, timeout: 15000, maxBuffer: 512 * 1024, windowsHide: true,
-      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(exe),
-    })
+    const { stdout } = await run(...cliCommand(exe, args, {
+      cwd, signal, timeout: 15000, maxBuffer: 512 * 1024,
+    }))
     return stdout
   } catch (e) {
     signal.throwIfAborted()

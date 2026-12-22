@@ -22,10 +22,29 @@
   ```
 
 ### Windows（10 / 11）
-- 安装 Node.js 22+ 后，直接双击 `启动绘本搭子.bat`（或右键用 PowerShell 运行 `启动绘本搭子.ps1`）。
-- 脚本会自动以独立应用窗口模式拉起 Microsoft Edge（可直接免费使用微软 Online Natural 自然英语语音），无需额外配置。
+- 安装 Node.js 22 或更新版本，解压完整项目后双击 `启动绘本搭子.bat`。无需安装 npm 依赖。启动器优先打开 Edge 独立窗口，也可以用浏览器访问 `http://127.0.0.1:47631/`。
+- 使用期间保留启动窗口。重复打开会复用同一端口上的绘本搭子。确认已保存后，在最初的启动窗口按 `Ctrl+C` 停止服务。关闭浏览器窗口后服务仍会运行。
+- PowerShell 允许本地脚本时也可以运行 `.\启动绘本搭子.ps1`，支持 `-Port 47641`、`-NoBrowser` 和 `-Lan`。若系统限制脚本执行，直接使用 `.bat` 或下面的 Node 命令即可，无需更改执行策略。
+- 本机工具会优先从命令行路径查找。找不到 Codex 时，应用还会检查当前用户安装的商店版 Codex 是否附带命令行工具。可用的英语音色以「语音与外观」中的列表为准，Edge 在线音色需要联网。
 
-### 命令行开发模式（全平台）
+#### Windows 本地调试
+
+在项目目录打开 PowerShell。用 `npm.cmd test` 跑回归测试。以下启动方式任选其一，换方式前先停止原服务。
+
+```powershell
+# 启动服务，手动打开 http://127.0.0.1:47631/
+npm.cmd start
+
+# 默认端口被占用时，改用 http://127.0.0.1:47641/
+node .\desktop\windows.mjs --port 47641 --no-browser
+
+# 调试服务端，调试器只监听本机
+node --inspect=127.0.0.1:9229 .\server.mjs
+```
+
+按 `F12` 调试浏览器界面。要隔离测试数据，可在新的 PowerShell 窗口中先执行 `$env:STUDIO_CONFIG_DIR = Join-Path $env:TEMP 'storybook-debug'`，再启动服务。若已设置 `STUDIO_SHELF_DIR` 或 `STUDIO_LEGACY_SHELF`，它们会覆盖默认书库路径。
+
+### macOS / Linux 命令行开发模式
 ```bash
 npm start
 # 打开 http://127.0.0.1:47631
