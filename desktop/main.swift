@@ -160,6 +160,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             var env = ProcessInfo.processInfo.environment.filter {
                 [
                     "PATH", "HOME", "LANG", "USER", "TMPDIR", "LOGNAME", "LC_ALL",
+                    "ANDROID_HOME", "ANDROID_SDK_ROOT", "STUDIO_CONFIG_DIR", "STUDIO_SHELF_DIR",
                     "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                     "NPM_CONFIG_USERCONFIG", "CODEBUDDY_HOME", "CODEBUDDY_CONFIG_DIR",
                     "QODER_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CONFIG_DIR",
@@ -171,10 +172,10 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             }
             env["STUDIO_DESKTOP"] = "yes"
             env["NODE_USE_ENV_PROXY"] = "1"
-            if let legacyChoice = UserDefaults.standard.string(forKey: "service") {
+            if env["STUDIO_CONFIG_DIR"] == nil, let legacyChoice = UserDefaults.standard.string(forKey: "service") {
                 env["STUDIO_LEGACY_CHOICE"] = legacyChoice
             }
-            if let legacyShelf = UserDefaults.standard.string(forKey: "shelf"),
+            if env["STUDIO_CONFIG_DIR"] == nil, let legacyShelf = UserDefaults.standard.string(forKey: "shelf"),
                FileManager.default.fileExists(atPath: legacyShelf) {
                 env["STUDIO_LEGACY_SHELF"] = legacyShelf
             }

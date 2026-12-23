@@ -2895,8 +2895,10 @@ details.absent p{margin-top:5px}
   border: 1px solid var(--line);
 }
 #stab-library, #stab-library .sectionCard, #lanBody, #stab-library .folder { min-width:0; grid-template-columns:minmax(0,1fr) }
-#stab-library .prefHead { flex-wrap:wrap }
+#stab-library .prefHead { flex-wrap:wrap; gap:8px }
 #stab-library .prefHead button { min-height:38px }
+#stab-library .prefHead .primary { color: #fff; }
+#stab-library .prefHead .accentChip { color: var(--strong); }
 .lanGrid {
   display: flex;
   gap: 18px;

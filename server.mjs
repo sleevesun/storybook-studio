@@ -133,6 +133,8 @@ function openFolderInOS(dir) {
   }
 }
 
+const newPairing = () => ({ pin: String(randomInt(100000, 1000000)), session: randomBytes(24).toString('hex') })
+
 const pairPageHtml = (error = '') => `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -156,7 +158,7 @@ const pairPageHtml = (error = '') => `<!doctype html>
 <body>
   <form class="card" method="POST" action="/api/lan/pair">
     <h1>连接绘本搭子</h1>
-    <p>点击电脑上方的二维码图标，输入那里显示的 6 位配对码，也可以直接扫码。</p>
+    <p>点击电脑上方的二维码图标，输入对应连接方式的 6 位配对码。使用局域网时也可以直接扫码。</p>
     ${error ? `<div class="err" role="alert">${error}</div>` : ''}
     <input name="pin" aria-label="6 位配对码" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required autofocus />
     <button type="submit">进入绘本馆陪读</button>
@@ -207,6 +209,7 @@ export function studio({
   persistConfig = false,
   lanPort = Number(process.env.LAN_PORT || 47632),
   networks = networkInterfaces,
+  android,
 } = {}) {
   const shelf = providedShelf || createShelf({ shelfDir, configDir })
   let config = { ...initial }
@@ -218,9 +221,9 @@ export function studio({
 
   // LAN companion server state
   let lanServer = null
-  let lanPin = String(randomInt(100000, 1000000))
-  let lanSession = randomBytes(24).toString('hex')
+  let lanPair = newPairing()
   let lanActivePort = 0
+  let usb = null
 
   async function hydratePersistedConfig() {
     if (!persistConfig) return
@@ -370,16 +373,25 @@ export function studio({
     }
   }
 
+  function androidInfo() {
+    if (!android) return
+    const enabled = Boolean(usb?.session)
+    const paired = Boolean(usb?.pair.paired)
+    const waiting = Boolean(usb?.session?.waiting)
+    return { enabled, paired, waiting, pin: enabled && !paired && !waiting ? usb.pair.pin : '' }
+  }
+
   function lanInfo(index = 0) {
     const enabled = Boolean(lanServer && lanActivePort)
     const ips = enabled ? lanIPs(networks()) : []
     const urls = ips.map((ip) => `http://${ip}:${lanActivePort}`)
     const addressIndex = Number.isInteger(index) && index >= 0 && index < urls.length ? index : 0
-    const pairUrl = urls.length ? `${urls[addressIndex]}/?pair=${lanPin}` : ''
+    const pairUrl = urls.length ? `${urls[addressIndex]}/?pair=${lanPair.pin}` : ''
     return {
       enabled,
       port: lanActivePort,
-      pin: enabled ? lanPin : '',
+      pin: enabled ? lanPair.pin : '',
+      android: androidInfo(),
       urls,
       addressIndex,
       pairUrl,
@@ -389,8 +401,7 @@ export function studio({
 
   async function startLan() {
     if (lanServer) return lanInfo()
-    lanPin = String(randomInt(100000, 1000000))
-    lanSession = randomBytes(24).toString('hex')
+    lanPair = newPairing()
     const srv = createServer((req, res) => handleRequest(req, res, false))
     const tryListen = (port) =>
       new Promise((resolve, reject) => {
@@ -428,7 +439,36 @@ export function studio({
     return lanInfo()
   }
 
-  async function handleRequest(req, res, isLocal) {
+  // USB 和 Wi-Fi 各有一组配对信息。USB 不开启局域网，也不改写下次启动的设置。
+  async function startUsb() {
+    if (usb?.session) return
+    if (usb) throw new ServiceError('正在连接安卓手机，请稍候。')
+    const pair = newPairing()
+    const receiver = createServer((req, res) => handleRequest(req, res, false, pair))
+    const current = usb = { receiver, pair }
+    try {
+      await once(receiver.listen(0, '127.0.0.1'), 'listening')
+      const session = await android(receiver.address().port)
+      if (current !== usb) return session.close()
+      current.session = session
+      const finish = () => { if (current === usb) stopUsb() }
+      session.done.then(finish, finish)
+    } catch (error) {
+      if (current === usb) await stopUsb()
+      throw new ServiceError(error.syscall ? '无法启动 USB 陪读，请重试。' : error.message)
+    }
+  }
+
+  async function stopUsb() {
+    if (!usb) return
+    const { receiver, session } = usb
+    usb = null
+    receiver.close()
+    receiver.closeAllConnections()
+    await session?.close().catch(() => {})
+  }
+
+  async function handleRequest(req, res, isLocal, pairing = lanPair) {
     let path = ''
     const localPort = req.socket.localPort
     const base = isLocal ? '127.0.0.1:' + localPort : String(req.headers.host || '')
@@ -466,11 +506,11 @@ export function studio({
       if (!isLocal) {
         if (req.method === 'GET' && path === '/' && urlObj.searchParams.has('pair')) {
           const pin = urlObj.searchParams.get('pair') || ''
-          if (safeEqual(pin, lanPin)) {
+          if (safeEqual(pin, pairing.pin)) {
             res.writeHead(302, {
               ...headers,
               Location: '/',
-              'Set-Cookie': `studio_lan=${lanSession}; HttpOnly; SameSite=Lax; Path=/`,
+              'Set-Cookie': `studio_lan=${pairing.session}; HttpOnly; SameSite=Lax; Path=/`,
             })
             return res.end()
           }
@@ -486,13 +526,14 @@ export function studio({
           } else {
             pin = String(new URLSearchParams(raw).get('pin') || '').trim()
           }
-          if (!safeEqual(pin, lanPin)) {
+          if (!safeEqual(pin, pairing.pin)) {
             if (req.headers['content-type']?.includes('application/json')) {
               return send(403, { error: '配对码不正确，请核对电脑端显示的 6 位数字。' })
             }
             return send(403, pairPageHtml('配对码不正确，请核对电脑端显示的 6 位数字。'), 'text/html')
           }
-          const cookie = `studio_lan=${lanSession}; HttpOnly; SameSite=Lax; Path=/`
+          if (pairing === usb?.pair) pairing.paired = true
+          const cookie = `studio_lan=${pairing.session}; HttpOnly; SameSite=Lax; Path=/`
           if (req.headers['content-type']?.includes('application/json')) {
             return send(200, { ok: true }, 'application/json', { 'Set-Cookie': cookie })
           }
@@ -500,7 +541,9 @@ export function studio({
           return res.end()
         }
         const cookies = parseCookies(req.headers.cookie)
-        const paired = safeEqual(cookies.studio_lan, lanSession)
+        const paired = safeEqual(cookies.studio_lan, pairing.session)
+        // 打开新浏览器需要重新显示配对码。旧页轮询不应把新页的提示收起。
+        if (pairing === usb?.pair && (path === '/' || (path === '/api/status' && paired))) pairing.paired = paired
         if (!paired) {
           if (path === '/' && req.method === 'GET') {
             return send(200, pairPageHtml(), 'text/html')
@@ -518,9 +561,9 @@ export function studio({
         if (path === '/api/tts/status') {
           return send(200, speech.describe(isLocal))
         }
-        if (path === '/api/lan') {
+        if (path === '/api/lan' || (path === '/api/android' && android)) {
           if (!isLocal) return send(403, { error: '仅限在电脑端管理手机/Pad 连接。' })
-          return send(200, lanInfo(Number(urlObj.searchParams.get('index'))))
+          return send(200, path === '/api/android' ? androidInfo() : lanInfo(Number(urlObj.searchParams.get('index'))))
         }
         if (path === '/api/catalog') {
           if (!isLocal) return send(403, { error: '仅限在电脑端配置备课模型。' })
@@ -684,11 +727,18 @@ export function studio({
         return send(200, { ok: true, folder: dir })
       }
 
+      if (path === '/api/android' && android) {
+        const data = await jsonBody(req, 1024)
+        if (typeof data.enabled !== 'boolean') return send(400, { error: '请指定是否开启 USB 陪读。' })
+        if (data.enabled) await startUsb()
+        else await stopUsb()
+        return send(200, lanInfo())
+      }
+
       if (path === '/api/lan') {
         const data = await jsonBody(req, 4096)
         if (data.action === 'rotate' && lanServer) {
-          lanPin = String(randomInt(100000, 1000000))
-          lanSession = randomBytes(24).toString('hex')
+          lanPair = newPairing()
           return send(200, lanInfo(data.index))
         }
         const info = data.enabled ? await startLan() : await stopLan()
@@ -830,6 +880,7 @@ export function studio({
   server.shutdown = () => {
     speech.close()
     task?.abort()
+    stopUsb().catch(() => {})
     stopLan(false).catch(() => {})
     server.close()
     server.closeAllConnections?.()
@@ -840,7 +891,8 @@ export function studio({
 export async function startStudio({ desktop = false, port = Number(process.env.PORT || 47631), lan = false } = {}) {
   // 第一次备课由家长选择助手。只发现了软件不能替用户决定把书页交给谁。
   const initial = { provider: '', model: '' }
-  const server = studio({ initial, persistConfig: true })
+  const android = desktop && platform() === 'darwin' ? (await import('./desktop/android.mjs')).openAndroidSession : null
+  const server = studio({ initial, persistConfig: true, android })
   await server.hydrate()
   const cfg = await server.shelf.readConfig()
   // 先确认本机端口归本进程，再开启陪读，避免重复启动时留下第二个服务。

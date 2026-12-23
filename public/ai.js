@@ -1154,7 +1154,7 @@ async function settings(initialTab = 'model') {
 
   setupSpeechSettings(localHost)
 
-  // ========== Tab 3: 书库与手机/Pad 局域网陪读（仅电脑端） ==========
+  // ========== Tab 3: 书库与陪读（仅电脑端） ==========
   if (localHost) {
     const paneLib = $('#stab-library')
     paneLib.innerHTML = `<div class="sectionCard">
@@ -1166,6 +1166,13 @@ async function settings(initialTab = 'model') {
         <div id="lanBody"></div>
         <div id="lanConfirm" class="confirmBar" hidden></div>
       </div>
+      <div class="sectionCard" id="androidCard" hidden>
+        <div class="prefHead">
+          <h3>${icon('Smartphone', 18)}安卓 USB 陪读</h3>
+          <button type="button" id="androidToggle" class="chip">连接安卓手机</button>
+        </div>
+        <div id="androidStatus" role="status"></div>
+      </div>
       <div class="folder">
         <h3>${icon('LibraryBig', 18)}本地书库位置（Mac / Windows 通用）</h3>
         <p id="folderLocation">${esc(provider.shelfPath || '正在读取…')}</p>
@@ -1176,6 +1183,58 @@ async function settings(initialTab = 'model') {
         </div>
         <div id="folderInputWrap" hidden></div>
       </div>`
+
+    const androidToggle = $('#androidToggle')
+    const androidStatus = $('#androidStatus')
+    let androidTimer, androidState
+    // 只在连接窗口可见时读取手机状态，不重复生成 Wi-Fi 二维码。
+    async function checkAndroid() {
+      const previous = androidState
+      if (!paneLib.isConnected || !previous?.enabled) return
+      if (!paneLib.hidden && !document.hidden && !androidToggle.disabled) {
+        const current = await fetch('/api/android').then(r => r.ok ? r.json() : null).catch(() => null)
+        if (!paneLib.isConnected || previous !== androidState) return
+        if (current && !androidToggle.disabled && JSON.stringify(current) !== JSON.stringify(previous)) {
+          return showAndroid(current)
+        }
+      }
+      androidTimer = setTimeout(checkAndroid, 2500)
+    }
+
+    function showAndroid(status) {
+      clearTimeout(androidTimer)
+      androidState = status
+      $('#androidCard').hidden = false
+      androidToggle.textContent = status.enabled ? '断开 USB' : '连接安卓手机'
+      androidToggle.className = status.enabled ? 'chip dangerChip' : 'chip accentChip'
+      if (!status.enabled) {
+        androidStatus.innerHTML = '<p class="sub">用数据线连接手机并允许 USB 调试，无需开启局域网陪读。</p>'
+        return
+      }
+      androidStatus.innerHTML = status.waiting ? '<p class="sub">等待原手机重新接入，请保留手机上的陪读页面。</p>'
+        : status.paired ? '<p class="sub">手机已配对，可以开始陪读。</p>'
+        : `<div class="pinBadge">在手机浏览器输入配对码<strong>${esc(status.pin)}</strong></div>`
+      androidTimer = setTimeout(checkAndroid, 2500)
+    }
+
+    androidToggle.onclick = async () => {
+      const enabled = !androidState.enabled
+      androidToggle.disabled = true
+      androidToggle.textContent = enabled ? '正在连接…' : '正在断开…'
+      try {
+        const r = await fetch('/api/android', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+        })
+        const data = await r.json()
+        if (!r.ok) throw Error(data.error)
+        showAndroid(data.android)
+      } catch (error) {
+        androidStatus.textContent = error instanceof TypeError ? '无法连接本机工作台，请重试。' : error.message
+        androidToggle.textContent = enabled ? '连接安卓手机' : '断开 USB'
+      } finally {
+        androidToggle.disabled = false
+      }
+    }
 
     const toggleLan = $('#lanToggle')
     const body = $('#lanBody')
@@ -1202,7 +1261,7 @@ async function settings(initialTab = 'model') {
         ? confirmDisconnect('关闭后，手机和平板将无法继续同步。请先保存笔记。', '确认关闭', () => loadLan({ enabled: false }))
         : loadLan({ enabled: true })
       if (!enabled) {
-        body.innerHTML = '<small class="sub">陪读已关闭，只有这台电脑能打开绘本馆。</small>'
+        body.innerHTML = '<small class="sub">局域网陪读已关闭。</small>'
         return
       }
       const multiple = urls.length > 1 && addressIndex != null
@@ -1251,6 +1310,7 @@ async function settings(initialTab = 'model') {
         provider.lanEnabled = info.enabled
         if (!body.isConnected) return
         showLan(info)
+        if (info.android && !androidToggle.disabled) showAndroid(info.android)
         if (change) notice(change.action === 'rotate' ? '已刷新配对码，请重新配对。' :
           info.enabled ? '已开启手机陪读' : '已关闭手机陪读')
         else if (switched && info.urls.length) notice('请扫描当前二维码。')

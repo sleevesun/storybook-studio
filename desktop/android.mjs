@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setInterval as interval } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -10,8 +11,12 @@ const exec = promisify(execFile)
 const exe = process.platform === 'win32' ? 'adb.exe' : 'adb'
 const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT,
   process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Android', 'Sdk'),
+  process.platform === 'darwin' && join(homedir(), 'Library', 'Android', 'sdk'),
   fileURLToPath(new URL('../dist/', import.meta.url))]
-const binary = sdk.filter(Boolean).map(dir => join(dir, 'platform-tools', exe)).find(existsSync) || exe
+// 访达启动的应用通常没有 Homebrew 的 PATH。
+const binaries = sdk.filter(Boolean).map(dir => join(dir, 'platform-tools', exe))
+if (process.platform === 'darwin') binaries.push('/opt/homebrew/bin/adb', '/usr/local/bin/adb')
+const binary = binaries.find(existsSync) || exe
 const defaultPort = Number(process.env.PORT || 47631)
 const usb = (...args) => runAdb('-d', ...args)
 
@@ -23,6 +28,7 @@ async function runAdb(...args) {
     if (error.code === 'ENOENT') throw Error('未找到 adb，请先准备 Android SDK Platform-Tools。')
     if (/unauthorized/i.test(error.stderr)) throw Error('请解锁手机，允许这台电脑进行 USB 调试后再试。')
     if (/more than one/i.test(error.stderr)) throw Error('请只连接一台用于陪读的安卓手机。')
+    if (/no (?:devices|emulators)|device not found/i.test(error.stderr)) throw Error('未找到安卓手机，请连接数据线并开启 USB 调试。')
     throw Error('USB 连接失败，请检查数据线、USB 调试授权和手机端口是否可用。')
   }
 }
@@ -34,6 +40,9 @@ async function companionPort(port) {
       const res = await fetch('http://127.0.0.1:' + port + path, { redirect: 'error', signal: AbortSignal.timeout(4000) })
       if (res.ok) return await res.json()
     } catch {}
+    if (process.platform === 'darwin' && !process.env.PORT) {
+      throw Error('使用 Mac 应用时，请在「书库与陪读」里点击「连接安卓手机」。命令行模式请先启动绘本搭子。')
+    }
     throw Error('请先在电脑上启动绘本搭子。')
   }
   const status = await read('/api/status')
@@ -55,13 +64,16 @@ function hasRoute(routes, socket) {
 }
 
 export async function connectAndroid(port = defaultPort, adb = usb) {
-  const target = await companionPort(port)
+  return (await openPage(await companionPort(port), adb)).url
+}
+
+async function openPage(target, adb) {
   const socket = 'tcp:' + target
   const existing = hasRoute(await adb('reverse', '--list'), socket)
   const url = 'http://127.0.0.1:' + target + '/'
   if (!existing) await adb('reverse', '--no-rebind', socket, socket)
   try {
-    const chrome = await adb('shell', 'pm', 'list', 'packages', 'com.android.chrome')
+    const chrome = await adb('shell', 'pm', 'list', 'packages', '-e', 'com.android.chrome')
     const result = await adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', url,
       ...(/^package:com\.android\.chrome$/m.test(chrome) ? ['com.android.chrome'] : []))
     if (!/^Status: ok\s*$/m.test(result)) throw Error('请解锁手机，并确认有可用的浏览器。')
@@ -69,37 +81,67 @@ export async function connectAndroid(port = defaultPort, adb = usb) {
     if (!existing) await adb('reverse', '--remove', socket).catch(() => {})
     throw error
   }
-  return url
+  return { url, socket, owned: !existing }
 }
 
 const connected = url => '已连接安卓陪读 ' + url + '，如需配对，请在手机上输入电脑端显示的 6 位配对码。'
 
-export async function watchAndroid(port = defaultPort, { adb = runAdb, checks = interval(3000), log = console.log } = {}) {
+// 桌面端直接传入新建的陪读端口，命令行仍从工作台查找已开启的局域网端口。
+export async function openAndroidSession(target, { adb = runAdb, checks, log = () => {}, verify } = {}) {
   const serial = await adb('-d', 'get-serialno')
   if (!serial || serial === 'unknown') throw Error('无法确认手机，请检查 USB 调试授权。')
   const phone = (...args) => adb('-s', serial, ...args)
-  const url = await connectAndroid(port, phone)
-  const target = Number(new URL(url).port || 80)
-  const socket = 'tcp:' + target
-  log(connected(url))
-  log('请保留本窗口，USB 断开后可自动恢复。按 Ctrl+C 停止自动重连。')
+  const route = await openPage(target, phone)
+  const { socket } = route
+  const controller = new AbortController()
+  const { signal } = controller
   let waiting = false
-  for await (const _ of checks) {
-    const routes = await phone('reverse', '--list').catch(() => null)
-    if (routes == null) {
-      if (!waiting) log('USB 连接已断开，等待原手机重新接入…')
-      waiting = true
-      continue
+  async function monitor() {
+    for await (const _ of checks || interval(3000, null, { signal })) {
+      const routes = await phone('reverse', '--list').catch(() => null)
+      if (signal.aborted) break
+      if (routes == null) {
+        if (!waiting) log('USB 连接已断开，等待原手机重新接入…')
+        waiting = true
+        continue
+      }
+      if (!hasRoute(routes, socket)) {
+        // 重连只恢复原端口，保留手机上未保存的笔记和阅读位置。
+        await verify?.()
+        if (signal.aborted) break
+        await phone('reverse', '--no-rebind', socket, socket)
+        route.owned = true
+        waiting = true
+      }
+      if (waiting) log('USB 陪读已恢复。若有未保存的修改，请在原页面点「重试保存」。')
+      waiting = false
     }
-    if (!hasRoute(routes, socket)) {
-      // 重连只恢复原端口，保留手机上未保存的笔记和阅读位置。
-      if (await companionPort(port) !== target) throw Error('电脑陪读端口已变化，请重新运行连接工具。')
-      await phone('reverse', '--no-rebind', socket, socket)
-      waiting = true
-    }
-    if (waiting) log('USB 陪读已恢复。若有未保存的修改，请在原页面点「重试保存」。')
-    waiting = false
   }
+  const done = monitor().catch(error => {
+    if (!signal.aborted) throw error
+  }).finally(async () => {
+    if (!route.owned) return
+    try {
+      if (hasRoute(await phone('reverse', '--list'), socket)) await phone('reverse', '--remove', socket)
+    } catch {
+      // 拔线时转发已消失，端口若已被其他工具接管也不应移除。
+    }
+  })
+  return {
+    url: route.url, done,
+    get waiting() { return waiting },
+    close() { controller.abort(); return done },
+  }
+}
+
+export async function watchAndroid(port = defaultPort, { adb, checks, log = console.log } = {}) {
+  const target = await companionPort(port)
+  const session = await openAndroidSession(target, { adb, checks, log, verify: async () => {
+    if (await companionPort(port) !== target) throw Error('电脑陪读端口已变化，请重新运行连接工具。')
+  } })
+  log(connected(session.url))
+  log('请保留本窗口，USB 断开后可自动恢复。按 Ctrl+C 停止自动重连。')
+  return session.done
 }
 
 if (process.argv[1] && (await realpath(process.argv[1]).catch(() => null)) === fileURLToPath(import.meta.url)) {

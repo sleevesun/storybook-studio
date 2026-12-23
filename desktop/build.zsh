@@ -67,6 +67,8 @@ while IFS= read -r file || [[ -n "$file" ]]; do
   mkdir -p "$res/${file:h}"
   cp "$file" "$res/$file"
 done < desktop/resources.txt
+mkdir -p "$res/desktop"
+cp desktop/android.mjs "$res/desktop/"
 swiftc -O -swift-version 5 -target "$machine-apple-macosx14.0" desktop/main.swift desktop/SpeechPractice.swift -o "$mac/Reader"
 /usr/bin/lipo "$mac/Reader" -verify_arch "$machine"
 /usr/bin/lipo "$mac/node" -verify_arch "$machine"
