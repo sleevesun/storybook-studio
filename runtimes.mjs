@@ -2,7 +2,7 @@
 // 每个运行时只声明发现方式和传输协议，调用循环由 local-cli.mjs 统一处理。
 import { isAbsolute, join, posix, win32 } from 'node:path'
 import { homedir, platform } from 'node:os'
-import { doubao } from './doubao.mjs'
+import { packages } from './assistant-packages.mjs'
 
 const isWin = platform() === 'win32'
 const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
@@ -53,12 +53,14 @@ export const runtimeDefinitions = [
     transport: 'codex-exec',
     modelDiscovery: 'codex',
     imageTransport: 'file',
-    authHint: '使用 Codex CLI 的登录态。可以在终端运行 codex login 检查。',
+    authHint: '使用 Codex CLI 的登录状态。可用 codex login status 检查。',
     authCommand: 'codex login',
     desktopApps: isWin ? winApps('Codex', 'Codex', 'Codex.exe') : mac('Codex', 'Codex'),
     extraPaths: isWin
       ? [join(localAppData, 'Programs', 'Codex', 'resources', 'codex.exe')]
-      : macTools('Codex', 'codex'),
+      : ['Codex', 'ChatGPT'].flatMap(name => [
+          ...macTools(name, 'codex'), ...macTools(name, 'codex-cli/bin/codex'),
+        ]),
   }),
   define('claude', 'Claude Code', ['claude'], ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'], {
     transport: 'claude-stream-json',
@@ -104,7 +106,7 @@ export const runtimeDefinitions = [
     cliName: 'Doubao CLI',
     modelDiscovery: 'doubao',
     authCommand: 'doubao login',
-    extraPaths: [doubao.native, doubao.managed].filter(Boolean),
+    extraPaths: [packages.doubao.native],
     desktopApps: isWin ? [
       { name: '豆包工作', path: join(localAppData, 'DoubaoWork', 'Application', 'DoubaoWork.exe') },
       ...winApps('豆包工作', 'DoubaoWork', 'Application', 'DoubaoWork.exe'),
@@ -128,9 +130,9 @@ export const runtimeDefinitions = [
   define('agy', 'Antigravity', ['agy'], [], {
     modelDiscovery: 'agy',
     imageTransport: 'acp',
-    authHint: '使用 Antigravity CLI 的登录态。首次使用请在终端完成登录。',
+    authHint: '使用 Antigravity CLI 的登录状态。可用 agy login --status 检查。',
     authCommand: 'agy login',
-    desktopApps: isWin ? winApps('Antigravity', 'Antigravity', 'Antigravity.exe') : mac('Antigravity', 'Antigravity'),
+    desktopApps: isWin ? winApps('Antigravity', 'Antigravity', 'Antigravity.exe') : mac('Antigravity', 'Antigravity', 'Antigravity IDE'),
   }),
   define('opencode', 'OpenCode', ['opencode'], [], {
     modelDiscovery: 'opencode',

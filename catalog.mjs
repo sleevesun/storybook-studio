@@ -5,7 +5,7 @@ import { homedir, platform, tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { runtimeDefinitions, runtimeById, workBuddyBundleFor, workBuddyBundles } from './runtimes.mjs'
-import { doubao } from './doubao.mjs'
+import { packages } from './assistant-packages.mjs'
 
 const execute = promisify(execFile)
 const isWin = platform() === 'win32'
@@ -223,6 +223,7 @@ export async function executable(id) {
   if (id === 'codex' && process.env.STORYBOOK_CODEX) paths.unshift(process.env.STORYBOOK_CODEX)
   paths.push(...(runtime.extraPaths || []))
   if (id === 'codex' && packagedCodex) paths.push(packagedCodex)
+  if (packages[id]?.managed) paths.push(packages[id].managed)
   for (const path of paths) {
     try {
       const file = await stat(path, { bigint: true })
@@ -263,12 +264,21 @@ export async function catalog() {
     Object.entries(tools).map(async ([id, s]) => {
       const [exe, apps] = await Promise.all([executable(id), desktopNames(s)])
       const bundle = workBuddyBundleFor(exe)
+      const pkg = packages[id]
+      const managed = !!exe && exe === pkg?.managed
+      const install = !exe || (id === 'buddy' && bundle)
+      const bundled = bundle?.app.name || (id === 'codex' && exe &&
+        (exe === packagedCodex || s.extraPaths.includes(exe)) ? (exe.includes('ChatGPT.app/') ? 'ChatGPT' : 'Codex') : undefined)
       return {
         id, name: s.name, models: s.models,
         installed: s.transport === 'desktop-bridge' ? !!apps.length : !!exe,
         availability: exe ? 'cli' : apps.length ? 'desktop-only' : 'missing',
         desktopNames: apps, commands: s.bins, cliName: s.cliName, bundledIn: bundle?.app.name,
-        downloadSize: id === 'doubao' && !exe ? doubao.release?.size : undefined,
+        component: managed ? 'managed' : bundled ? 'bundle' : exe ? 'system' : undefined,
+        componentApp: bundled,
+        downloadSize: install ? pkg?.release?.size : undefined,
+        packageVersion: managed || install ? pkg?.release?.version : undefined,
+        loginSupported: !!(exe && pkg && !bundle),
         // 已打开的旧后台可能仍在提供新界面。只有支持独立登录目录的版本声明此能力。
         loginQrFolders: id === 'doubao' ? true : undefined,
         authHint: s.authHint, transport: s.transport, imageTransport: s.imageTransport,
@@ -287,7 +297,11 @@ export async function catalog() {
 }
 
 // 列举模型和试备课共用同一判断。只返回固定文案，不把账号信息传到页面。
-export function doubaoAuthIssue(text) {
+export function doubaoIssue(text) {
+  if (/服务配置不一致/.test(text))
+    return { status: 'component_conflict', message: '豆包组件与正在运行的服务配置不一致。请等其他任务完成后重新查找。' }
+  if (/auth_unavailable|无法访问.{0,22}安全存储/i.test(text))
+    return { status: 'storage_error', message: '豆包工作无法访问本机安全存储。请检查系统钥匙串或凭据管理器，再重新查找。' }
   if (/network[ _-]?(?:error|unreachable)|fetch failed|econn|etimedout|enotfound|网络|连接失败|超时/i.test(text))
     return { status: 'network_error', message: '无法连接豆包工作，请检查网络后重新查找。' }
   if (/login[_ -]required|not[_ -]logged|unauthorized|未登录|需要登录|请先登录|登录已(?:过期|失效)|token[_ -]expired|doubao login/i.test(text) ||
@@ -296,11 +310,24 @@ export function doubaoAuthIssue(text) {
 }
 
 // 桌面端和备课组件的登录状态不互相推断。状态核验不会启动扫码。
-export async function listDoubaoModels(read) {
+export async function listDoubaoModels(read, checkImages) {
+  if (checkImages) {
+    try {
+      if (!await checkImages()) return {
+        status: 'no_image', loggedIn: null, models: [],
+        message: '当前豆包组件无法直接接收书页。可以用客户端讲本页，或换一个助手自动准备整本。',
+      }
+    } catch (e) {
+      const problem = doubaoIssue(e.message) || {
+        status: 'image_check_failed', message: '暂时无法检查豆包能否直接接收书页。请稍后重新查找。',
+      }
+      return { loggedIn: null, models: [], ...problem }
+    }
+  }
   let loggedIn = null
   const issue = text => {
     const result = (status, message) => ({ status, message, loggedIn, models: [] })
-    const auth = doubaoAuthIssue(text)
+    const auth = doubaoIssue(text)
     if (auth) return { loggedIn, models: [], ...auth }
     if (/unknown (option|flag|command)|无法识别参数|不支持此命令/i.test(text))
       return result('unsupported', '当前豆包组件不支持查询模型，请更新后重试。')
@@ -308,12 +335,12 @@ export async function listDoubaoModels(read) {
   }
   try {
     const state = await read('auth', 'status', '--verify')
-    const problem = doubaoAuthIssue(state)
+    const problem = doubaoIssue(state)
     if (problem) return { loggedIn, models: [], ...problem }
     if (/已登录|logged in|(?:logged_?in|authenticated)"?\s*[:=]\s*true/i.test(state)) loggedIn = true
   } catch (e) {
     const failure = issue(e.message)
-    if (['login_required', 'network_error'].includes(failure.status)) return failure
+    if (['login_required', 'network_error', 'storage_error', 'component_conflict'].includes(failure.status)) return failure
     // 兼容只有 model list 的旧版组件。
   }
   let raw, result
@@ -340,7 +367,7 @@ export async function listDoubaoModels(read) {
     message: models.size ? '已读取豆包工作账号可选的模型，识图能力以试备课为准。' : '豆包工作没有返回可用模型。' }
 }
 
-export async function candidates(id) {
+export async function candidates(id, checkDoubaoImages) {
   const runtime = runtimeById[id]
   if (runtime?.transport === 'desktop-bridge') {
     return {
@@ -359,8 +386,10 @@ export async function candidates(id) {
   const outputOf = (e) => [e?.stdout, e?.stderr, e?.message].filter(Boolean).join('\n').trim()
   const classify = (e) => {
     const text = outputOf(e)
+    if (e.cause?.killed || e.name === 'TimeoutError')
+      return { status: 'timeout', message: '等待 ' + tools[id].name + ' 响应超时，请稍后重新查找。' }
     if (
-      /authentication required|please use \/login|not logged|login[ _-]required|doubao login|sign in|oauth|unauthorized|401|登录|credential/i.test(
+      /authentication required|please use \/login|not (?:logged|signed|authenticated)|login[ _-]required|doubao login|sign in|oauth|unauthorized|401|登录|credential/i.test(
         text,
       )
     ) {
@@ -368,10 +397,12 @@ export async function candidates(id) {
         return {
           status: 'login_required',
           message:
-            'CodeBuddy CLI 尚未登录。WorkBuddy 桌面端登录态不会自动传给 CLI，请在终端运行 codebuddy /login 后重新检测，或切换到 API Key。',
+            bundle ? 'WorkBuddy 内置组件尚未授权。可改用独立的 CodeBuddy CLI，需另行登录。' :
+              'CodeBuddy CLI 尚未登录。请返回助手列表微信授权，或在终端运行 codebuddy /login。',
         }
       }
-      return { status: 'login_required', message: '请先在 ' + tools[id].name + ' 中完成 CLI 登录，再回来重新检测。' }
+      return { status: 'login_required', message: (runtime.authCommand ?
+        '请在助手列表登录，或在终端运行 ' + runtime.authCommand + '。' : '请先登录 ' + tools[id].name + '，再重新检测。') }
     }
     if (/fetch failed|econnreset|etimedout|connection refused|network/i.test(text)) {
       return { status: 'network_error', message: tools[id].name + ' 连接模型失败，请检查网络或代理。' }
@@ -386,7 +417,8 @@ export async function candidates(id) {
     try {
       const r = await execute(...cliCommand(exe, args, {
         cwd,
-        timeout: 10000,
+        // agy models 要请求账号的在线模型列表，慢速连接下曾超过本地命令的时限。
+        timeout: id === 'agy' && args[0] === 'models' ? 25000 : 10000,
         maxBuffer: 8 * 1024 * 1024,
       }))
       return r.stdout
@@ -401,14 +433,18 @@ export async function candidates(id) {
     loggedIn = null,
     diagnostic = null
   try {
-    if (runtime.modelDiscovery === 'codex') {
+    if (['codex', 'agy'].includes(runtime.modelDiscovery)) {
       try {
-        await read('login', 'status')
+        await read('login', id === 'agy' ? '--status' : 'status')
         loggedIn = true
       } catch (e) {
-        diagnostic = classify(e)
-        loggedIn = diagnostic.status === 'login_required' ? false : null
+        const issue = classify(e)
+        // 旧版 agy 可能没有登录查询，保留读取模型和试讲的机会。
+        if (id !== 'agy' || issue.status !== 'unsupported') diagnostic = issue
+        loggedIn = diagnostic?.status === 'login_required' ? false : null
       }
+    }
+    if (runtime.modelDiscovery === 'codex') {
       try {
         const result = JSON.parse(await read('debug', 'models'))
         models = result.models
@@ -435,14 +471,14 @@ export async function candidates(id) {
         .filter((s) => /^gemini-(?:[2-9]|pro|flash)/.test(s) && !/(audio|embedding|tts|live|image-gen|customtools)/.test(s))
     } else if (runtime.modelDiscovery === 'buddy') {
       models = bundle ? (await checkBundle(bundle))?.models || [] : buddyModels(await read('--help'))
-    } else if (runtime.modelDiscovery === 'agy') {
+    } else if (runtime.modelDiscovery === 'agy' && loggedIn !== false) {
       models = (await read('models'))
         .split('\n')
         .map((l) => l.split(/\s+/)[0])
         .filter((x) => /^(gemini|claude|gpt)-/.test(x))
         .map((s) => s.replace(/-(low|medium|high|xhigh)$/, ''))
     } else if (runtime.modelDiscovery === 'doubao') {
-      const info = await listDoubaoModels(read)
+      const info = await listDoubaoModels(read, checkDoubaoImages && (() => checkDoubaoImages(exe, cwd)))
       return { ...info, detected: !!info.models.length, transport: runtime.transport, imageTransport: runtime.imageTransport }
     } else if (runtime.modelDiscovery === 'qoder') {
       const raw = await read('--list-models')
@@ -488,11 +524,14 @@ export async function candidates(id) {
     ),
   ]
   const detected = !!models.length
-  const status = diagnostic?.status || (detected ? 'ready' : 'unknown')
+  // --help 里的型号只用于首次选择，不能据此判断账号权限或删掉用户验证过的型号。
+  const suggested = runtime.modelDiscovery === 'buddy' || runtime.modelDiscovery === 'claude'
+  const status = diagnostic?.status || (suggested && detected ? 'suggested' : detected ? 'ready' : 'unknown')
   const fallbackHasModels = tools[id].models.length > 0
   const message =
     diagnostic?.message ||
-    (bundle && '使用 ' + bundle.app.name + ' 内置的 CodeBuddy CLI。桌面端登录不代表 CLI 已授权，请检测所选模型。') ||
+    (bundle && '使用 ' + bundle.app.name + ' 内置的 CodeBuddy CLI。下列型号来自组件说明，权限需通过试备课确认。') ||
+    (runtime.modelDiscovery === 'buddy' && '下列型号来自独立 CodeBuddy CLI 的说明，非账号授权列表。请在助手列表微信登录后试备课。') ||
     (runtime.modelDiscovery === 'claude' && detected
       ? '已检测到 Claude Code CLI，以下为常用视觉候选模型。' + (tools[id].authHint ? ' ' + tools[id].authHint : '')
       : detected
@@ -503,7 +542,7 @@ export async function candidates(id) {
 
   return {
     models: detected ? models.slice(0, 150) : tools[id].models,
-    detected,
+    detected: detected && !suggested,
     loggedIn,
     status,
     message,

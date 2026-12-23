@@ -534,14 +534,14 @@ test('家长选择助手时保留已选服务，内置入口不重复，登录�
   assert.equal(run("assistantModel({},['auto','fake-tts','default','plain','other-vl-1'],provider)"),'other-vl-1')
   assert.equal(run("assistantModel({checked:[{model:'older',checkedAt:1},{model:'newer',checkedAt:5}]},['plain'],provider)"),'newer')
   assert.equal(run("assistantState(choicesUI[0],provider,{status:'ready'})"),'待试备课')
-  assert.equal(run("assistantState(choicesUI[0],provider,{loggedIn:false})"),'需要登录')
+  assert.equal(run("assistantState(choicesUI[0],provider,{loggedIn:false})"),'未获授权')
   assert.equal(run("assistantState(choicesUI[0],{...provider,ready:true})"),'正在使用')
   const html = run('assistantList(choicesUI, choicesUI[0], provider, new Map(), false) + serviceButton() + scopeHint()')
   assert.match(html,/WorkBuddy/)
   assert.match(html,/豆包工作/)
-  assert.match(html,/需安装组件/)
+  assert.match(html,/手动讲读/)
   assert.doesNotMatch(html,/CLI|API Key|代理|命令行|saved-id|模型 ID|实测可备课/)
-  assert.equal(run('assistantGuide(choicesUI[2],{},provider,"").action'),'install')
+  assert.equal(run('assistantGuide(choicesUI[2],{},provider,"").action'),'client')
   assert.equal(run("assistantGuide({id:'doubao',availability:'cli'},{loggedIn:false},provider,'demo').action"),'login')
   assert.equal(run("assistantGuide({id:'buddy',availability:'cli'},{status:'login_required'},provider,'').action"),'login')
   assert.equal(run("assistantGuide({id:'custom',availability:'saved'},{},{requiresKey:true,hasKey:false},'demo').action"),'advanced')
@@ -575,7 +575,7 @@ test('豆包工作本地检查失败时保留手动扫码入口，不能误报�
   assert.match(prompt.text, /已扫码/)
   assert.doesNotMatch(prompt.text, /网络|CLI|命令行|磁盘|模型/)
   assert.equal(guide({ id: 'workbuddy', availability: 'cli' }, local, current, '').action, undefined)
-  assert.equal(guide({ ...entry, availability: 'desktop-only', downloadSize: 123 }, local, current, '').action, 'install')
+  assert.equal(guide({ ...entry, availability: 'desktop-only', downloadSize: 123 }, local, current, '').action, 'client')
   const offline = await discover(entry.id, async () => { throw new TypeError('offline') })
   assert.equal(guide(entry, offline, current, '').action, undefined)
   const network = await discover(entry.id, async () => Response.json({ status: 'network_error', models: [] }))
@@ -611,13 +611,14 @@ test('普通模式可明确选备课模型，切换与重新查找保留有效�
   assert.equal(picker({ ...entry, checked: [] }, info, {}).value, 'second-vl')
   assert.equal(picker({ id: 'custom', availability: 'saved', models: [] }, {}, { provider: 'custom', model: 'manual-vision' }).value, 'manual-vision')
   const doubao = { ...entry, id: 'doubao' }
-  for (const status of ['login_required', 'network_error', 'unavailable', 'local_error', 'error']) {
+  for (const status of ['login_required', 'network_error', 'timeout', 'unavailable', 'local_error', 'error']) {
     const blocked = picker(doubao, { ...info, status }, { ...current, provider: 'doubao' }, 'third')
     assert.equal(blocked.value, '')
     assert.equal(blocked.names.length, 0)
     assert.ok(blocked.placeholder)
   }
   assert.match(picker(doubao, { status: 'login_required' }, {}).placeholder, /登录/)
+  assert.equal(picker(doubao, { ...info, status: 'no_image' }, { provider: 'doubao', model: 'stale' }), null)
   assert.equal(picker(doubao, { status: 'ready', models: [] }, { provider: 'doubao', model: 'stale' }).value, '')
   assert.equal(picker({ ...doubao, availability: 'desktop-only' }, {}, {}), null)
 })
@@ -637,7 +638,7 @@ test('本机工具按命令行和桌面端分组，桌面程序不会重复出�
   assert.equal(run('testTools.desktop.map(t => t.id).join()'), 'qoder')
   assert.equal(run('testTools.missing.map(t => t.id).join()'), 'qwen')
   const html = run('localToolDetails(testTools)')
-  assert.match(html, /WorkBuddy、WorkBuddy AI，可选择 CodeBuddy CLI/)
+  assert.match(html, /WorkBuddy、WorkBuddy AI。独立的 CodeBuddy CLI 需单独授权/)
   assert.match(html, /已安装桌面端，缺少 CLI（1）.*Qoder CLI.*qodercli/)
   assert.match(html, /未检测到的工具（1）<\/summary><p>Qwen Code<\/p>/)
   assert.equal(run('localToolDetails(localToolGroups([]))'), '')
@@ -1013,4 +1014,74 @@ test('讲稿以外的细节、提问、接话、原文和翻页句也能预习�
   }
   await w.run('flushState()')
   assert.equal((await shelf.readState()).favorites[0].text,w.run('page().coach.other'))
+})
+
+test('CodeBuddy 微信确认后保留登录结果，试讲失败或重新查找时以新证据为准', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const merge = run('discoveryWithLogin'), state = run('assistantState')
+  const entry = { id: 'buddy', availability: 'cli' }
+  const info = { status: 'suggested', loggedIn: null, models: ['hy4std', 'step-5'] }
+  const failed = { status: 'login_required', loggedIn: false }
+  assert.equal(state(entry, {}, merge(entry, info, undefined, 'install')), '授权待确认')
+  const confirmed = merge(entry, info, failed, 'login')
+  assert.equal(state(entry, {}, confirmed), '已登录 · 待试讲')
+  assert.equal(merge(entry, info, confirmed).loggedIn, true)
+  assert.equal(merge(entry, failed, confirmed).loggedIn, false)
+  assert.equal(merge(entry, info, failed).loggedIn, false)
+  assert.equal(merge(entry, info, undefined).loggedIn, null)
+  assert.equal(merge({ ...entry, bundledIn: 'WorkBuddy' }, info, undefined, 'login').loggedIn, null)
+  assert.equal(merge({ ...entry, id: 'workbuddy' }, info, undefined, 'login').loggedIn, null)
+  assert.equal(run('assistantModelChoices')(entry, confirmed, {}, 'glm-5v-turbo').value, 'hy4std')
+  assert.match(run('assistantProblem')('vision', '模型不支持当前的推理设置'), /换个模型/)
+})
+
+test('常用助手缺失时提供安装，区分独立授权、内置组件、模型候选和真实试讲', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const choices = run('assistantChoices'), guide = run('assistantGuide'), details = run('assistantDetails')
+  const state = run('assistantState')
+  const local = ['claude', 'workbuddy', 'agy', 'codex', 'doubao', 'buddy'].map(id => ({
+    id, availability: 'missing', downloadSize: id === 'workbuddy' ? undefined : 66000000,
+  }))
+  const ids = current => Array.from(choices({ local, api: [] }, current), x => x.id)
+  assert.deepEqual(ids({}).slice(0, 4), ['codex', 'agy', 'workbuddy', 'doubao'])
+  local[0].availability = 'cli'
+  assert.equal(ids({})[0], 'claude')
+  assert.equal(ids({ provider: 'claude', model: 'existing' })[0], 'claude')
+  for (const id of ['codex', 'agy', 'doubao']) {
+    const entry = local.find(x => x.id === id)
+    if (id === 'doubao') {
+      assert.equal(guide(entry, {}, {}, '').action, 'client')
+      assert.match(details(entry, 'darwin'), /安装并检查豆包组件（约 66 MB）/)
+      const cli = { ...entry, availability: 'cli' }
+      const blocked = { status: 'no_image', loggedIn: false }
+      assert.equal(state(cli, {}, blocked), '无法直接传图')
+      assert.equal(guide(cli, blocked, {}, '').action, 'client')
+      for (const status of ['image_check_failed', 'component_conflict']) {
+        assert.equal(state(cli, {}, { status }), '传图待检查')
+        assert.equal(guide(cli, { status }, {}, '').action, 'client')
+      }
+    } else {
+      assert.equal(guide(entry, {}, {}, '').action, 'install')
+      assert.match(guide(entry, {}, {}, '').text, /66 MB/)
+    }
+    const installed = { ...entry, availability: 'cli', loginSupported: true }
+    assert.equal(guide(installed, { loggedIn: false }, {}, '').action, 'login')
+    assert.match(state(installed, {}, { loggedIn: true }), /待试讲/)
+    assert.doesNotMatch(state(installed, {}, { loggedIn: true }), /通过/)
+    assert.match(details(entry, 'darwin'), /官方指南/)
+  }
+  const work = { id: 'workbuddy', bundledIn: 'WorkBuddy', availability: 'cli' }
+  const buddy = { id: 'buddy', availability: 'cli' }
+  const failure = { status: 'login_required' }
+  assert.equal(guide(work, failure, {}, '', buddy).action, 'chooseBuddy')
+  assert.equal(guide(work, failure, {}, '', { ...buddy, bundledIn: 'WorkBuddy', downloadSize: 100 }).action, 'installBuddy')
+  assert.equal(state(work, {}, { status: 'suggested' }), '授权待确认')
+  assert.equal(guide({ id: 'doubao', availability: 'cli' }, { status: 'storage_error' }, {}, '').action, undefined)
+  assert.match(details(work, 'darwin'), /登录它不会给内置组件授权/)
+  assert.match(details({ id: 'doubao' }, 'darwin'), /https:\/\/www.doubao.com\/work/)
+  assert.match(guide({ id: 'agy', availability: 'cli' }, { status: 'timeout' }, {}, '').text, /响应超时/)
+  assert.match(details({ id: 'agy' }, 'win32'), /install.ps1/)
+  assert.match(details({ id: 'agy' }, 'darwin'), /install.sh/)
 })

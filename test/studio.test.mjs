@@ -664,7 +664,11 @@ test('TTS 配置校验、MP3 本地缓存命中与局域网陪读配对鉴权边
   assert.deepEqual(await (await fetch(lanBase + '/api/status', { headers: { Cookie: cookie } })).json(),
     { app: 'storybook-studio', isLocal: false })
   assert.equal((await fetch(lanBase + '/api/models/workbuddy', { headers: { Cookie: cookie } })).status, 403)
-  for (const [provider, action] of [['doubao', 'install'], ['doubao', 'login'], ['buddy', 'login']]) {
+  assert.equal((await fetch(lanBase + '/api/assistant/page', {
+    method: 'POST', headers: { Origin: lanBase, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'prompt', number: 1, total: 2, teachLang: 'en', level: 1 }),
+  })).status, 403)
+  for (const [provider, action] of ['codex', 'agy', 'doubao', 'buddy'].flatMap(id => [[id, 'install'], [id, 'login']])) {
     assert.equal((await fetch(lanBase + '/api/assistant/setup', {
       method: 'POST', headers: { Origin: lanBase, Cookie: cookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider, action, confirm: true }),

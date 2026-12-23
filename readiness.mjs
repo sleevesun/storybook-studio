@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual, promisify } from 'node:util'
-import { apis, claudeScope, cliCommand, doubaoAuthIssue, executable, removeToolTemp, ServiceError, tools } from './catalog.mjs'
+import { apis, claudeScope, cliCommand, doubaoIssue, executable, removeToolTemp, ServiceError, tools } from './catalog.mjs'
 import { workBuddyBundleFor } from './runtimes.mjs'
 import { serviceFailure } from './model-errors.mjs'
 import { prepare } from './lessons.mjs'
@@ -47,7 +47,7 @@ async function inspect(id, args, signal, stage) {
     }
     const output = [e.stderr, e.stdout].join('\n')
     // 旧组件没有独立的授权查询，仍交由后续的模型请求确认。
-    if (stage === 'account' && id === 'doubao' && /unknown (option|flag|command)|无法识别参数|不支持此命令/i.test(output)) return ''
+    if (stage === 'account' && ['agy', 'doubao'].includes(id) && /unknown (option|flag|command)|无法识别参数|不支持此命令/i.test(output)) return ''
     const problem = serviceFailure(id, output)
     if (problem) throw problem
     if (e.killed) throw new ServiceError(tools[id].name + ' 检测超时，请确认工具能正常启动。', stage)
@@ -65,10 +65,11 @@ export async function checkTool(c, signal) {
 
 export async function checkAccount(c, signal) {
   if (c.provider === 'codex') await inspect('codex', ['login', 'status'], signal, 'account')
+  if (c.provider === 'agy') await inspect('agy', ['login', '--status'], signal, 'account')
   if (c.provider === 'doubao') {
     const state = await inspect('doubao', ['auth', 'status', '--verify'], signal, 'account')
-    const problem = doubaoAuthIssue(state)
-    if (problem) throw new ServiceError(problem.message, 'account')
+    const problem = doubaoIssue(state)
+    if (problem) throw new ServiceError(problem.message, problem.status === 'component_conflict' ? 'tool' : 'account')
   }
   if (c.provider === 'claude') {
     const raw = await inspect('claude', [...claudeScope, 'auth', 'status', '--json'], signal, 'account')
@@ -187,6 +188,11 @@ export async function runReadiness({ candidate, signal, invoke, verify, shelf, t
       throw new ServiceError('试讲稿已生成，但无法保存或读回。请检查本地书库的写入权限和剩余空间。', 'lesson')
     }
     signal.throwIfAborted()
+    // 仅返回家长能直接核对的样书内容，不把助手的完整响应或试讲稿写入配置。
+    return lesson.pages.map(p => ({
+      lines: scriptLines(p.script).map((en, i) => ({ en, zh: p.coach.lines[i].zh })),
+      how: p.coach.how, question: p.question, questionZh: p.coach.questionZh,
+    }))
   } catch (error) {
     signal.throwIfAborted()
     if (!error.stage) error.stage = stage

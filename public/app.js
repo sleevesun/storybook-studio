@@ -239,6 +239,7 @@ function content(p) {
     '</p>' + translated(p.original,p.coach?.originalZh) + '</div>' + (p.original ? phraseActions('original',p.original):'') + '</div></details>'
   const body = blank ? '<div class="empty"><p>' + (provider.isLocal ? '可以生成整本讲稿，或先手写这一页。' : '请在电脑上打开这本书，点「整本备课」。也可以在这里先手写这一页。') + '</p>' +
     (provider.isLocal ? primary('plan:'+books.indexOf(book),'整本备课','Sparkles'):'') +
+    (provider.isLocal ? btn('clientPage', '用客户端讲本页', 'chip') : '') +
     btn('edit','手写本页','chip') + '</div>' :
     (mode==='full' ? parentCue(p):'') + guidedLines(p) +
     (['full','pair'].includes(mode) && p.question ? '<details class="inlineTalk"><summary>邀请孩子参与</summary>'+pageInteraction(p)+'</details>' : '') +
@@ -526,7 +527,7 @@ function closeModal(force = false) {
     }
     const needsConfirm =
       (panel === 'upload' && (draft?.pages?.length || pendingFiles)) ||
-      ((panel === 'edit' || panel === 'manage') && modalDirty)
+      (['edit', 'manage', 'clientPage'].includes(panel) && modalDirty)
     if (needsConfirm) {
       const warn = $('#discardConfirm')
       if (warn) {
@@ -536,7 +537,8 @@ function closeModal(force = false) {
       }
     }
   }
-  const restore = panel === 'settings' && !force ? returnToPrep : null
+  const restore = force ? null : panel === 'settings' ? returnToPrep : panel === 'clientPage' ? clientDraft?.restore : null
+  if (panel === 'clientPage') endClientPage()
   if (panel === 'practice') endPractice()
   if (panel === 'settings') {
     returnToPrep = null
@@ -1135,7 +1137,7 @@ modal.ondrop = (e) => {
 }
 
 modal.addEventListener('input', () => {
-  if (panel === 'edit' || panel === 'manage') modalDirty = true
+  if (['edit', 'manage', 'clientPage'].includes(panel)) modalDirty = true
 })
 
 function loadSnapshot(data, background = false) {
@@ -1311,6 +1313,7 @@ async function submitForm(kind, f) {
     return prepareBook(b, { assist:true, only:f.only == null ? null : +f.only, level:b.level ?? 'auto',
       style:state.plans[b.id]?.style || 'story', teachLang:b.teachLang || 'en' })
   }
+  if (kind === 'clientPage') return previewClientPage(f.reply)
   if (kind === 'preview') return applyPage()
   if (kind === 'plan') return prepareBook(books[+f.book], f, false, false)
   if (kind === 'adjust') return prepareBook(book, f, true, false)
@@ -1801,6 +1804,9 @@ document.addEventListener('click', async (e) => {
       notice('已恢复本页为整本生成稿（笔记已保留）')
       break
     }
+    case 'clientPage':
+      await openClientPage()
+      break
     case 'adjust':
       adjust()
       break

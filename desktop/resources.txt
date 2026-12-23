@@ -1,6 +1,7 @@
+assistant-packages.mjs
+assistant-releases.mjs
 assistant-setup.mjs
 catalog.mjs
-doubao.mjs
 endpoints.mjs
 lessons.mjs
 local-cli.mjs

@@ -5,9 +5,11 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { buddyBundle, macApps } from '../runtimes.mjs'
-import { checkPackageEntries, doubaoPaths, downloadPackage } from '../doubao.mjs'
+import { checkPackageEntries, packagePaths, downloadPackage } from '../assistant-packages.mjs'
 import { listDoubaoModels } from '../catalog.mjs'
-import { loginBuddy, loginDoubao, loginImage } from '../assistant-setup.mjs'
+import { checkDoubaoImages } from '../local-cli.mjs'
+import { serviceFailure } from '../model-errors.mjs'
+import { canSetup, loginBuddy, loginDoubao, loginImage, loginInBrowser } from '../assistant-setup.mjs'
 
 async function scratch(t) {
   const dir = await mkdtemp(join(tmpdir(), 'studio-助手 测试-'))
@@ -15,8 +17,48 @@ async function scratch(t) {
   return dir
 }
 
+test('豆包先检查能否直接传图，不创建会话、发送文件或向不支持传图的组件请求登录', async t => {
+  const dir = await scratch(t)
+  for (const image of [undefined, false, true]) {
+    const log = join(dir, 'methods-' + image)
+    const exe = await helper(dir, 'doubao' + image, [
+      'if(process.argv.slice(2).join(" ")!=="acp serve --permission-mode plan") process.exit(1)',
+      'require("node:readline").createInterface({input:process.stdin}).on("line", line=>{',
+      ' const {id,method,params}=JSON.parse(line)',
+      ' require("node:fs").appendFileSync(' + JSON.stringify(log) + ', method + "\\n")',
+      ' if(params.clientCapabilities.terminal || Object.values(params.clientCapabilities.fs).some(Boolean)) process.exit(2)',
+      ' console.log(JSON.stringify({jsonrpc:"2.0",id,result:{agentCapabilities:{promptCapabilities:' + JSON.stringify({ image }) + '}}}))',
+      '})',
+    ].join('\n'))
+    const reads = []
+    const info = await listDoubaoModels(async (...args) => {
+      reads.push(args.join(' '))
+      return 'login_required'
+    }, () => checkDoubaoImages(exe, dir))
+    assert.equal(await readFile(log, 'utf8'), 'initialize\n')
+    assert.deepEqual(reads, image ? ['auth status --verify'] : [])
+    assert.equal(info.status, image ? 'login_required' : 'no_image')
+    assert.equal(info.loggedIn, image ? false : null)
+    assert.deepEqual(info.models, [])
+  }
+})
+
+test('另一份豆包组件正在使用不同配置时不引导重复扫码、不强制停止已有任务', async t => {
+  const dir = await scratch(t)
+  const exe = await helper(dir, 'conflict', 'console.error("服务配置不一致。private-only"); process.exitCode = 7')
+  const read = () => assert.fail('不应继续查询账号和模型')
+  const result = await listDoubaoModels(read, () => checkDoubaoImages(exe, dir))
+  assert.equal(result.status, 'component_conflict')
+  assert.equal(result.loggedIn, null)
+  assert.doesNotMatch(result.message, /private-only|扫码|停止/)
+  const unknown = await listDoubaoModels(read, () => { throw Error('private-only') })
+  assert.equal(unknown.status, 'image_check_failed')
+  assert.doesNotMatch(unknown.message, /private-only/)
+})
+
 test('豆包只核验已有授权，未登录和网络失败分开提示，不自动发起扫码', async () => {
   for (const [reason, status] of [['login_required: 未登录', 'login_required'],
+    ['auth_unavailable: 无法访问用于保存设备身份的安全存储，尝试 doubao login', 'storage_error'],
     ['网络连接失败，无法验证登录状态', 'network_error']]) {
     const calls = []
     const result = await listDoubaoModels(async (...args) => {
@@ -93,14 +135,14 @@ test('Mac 能查找个人和共享应用，内置工具路径与桌面应用区�
   assert.equal(bundle.entry, root + '/bin/codebuddy')
   assert.equal(bundle.module, root + '/dist/codebuddy-lite-wb.mjs')
   assert.equal(macApps('/Users/parent', '豆包工作', 'DoubaoWork')[1].path, '/Users/parent/Applications/DoubaoWork.app')
-  const mac = doubaoPaths('darwin', 'arm64', '/Users/测试')
+  const mac = packagePaths('doubao', 'darwin', 'arm64', '/Users/测试')
   assert.equal(mac.native, '/Users/测试/Library/Application Support/doubao_cli/app/current/doubao')
   assert.ok(mac.managed.endsWith('darwin-arm64/doubao'))
-  const win = doubaoPaths('win32', 'x64', 'C:\\demo', 'D:\\Local')
+  const win = packagePaths('doubao', 'win32', 'x64', 'C:\\demo', 'D:\\Local')
   assert.equal(win.native, 'D:\\Local\\doubao_cli\\app\\current\\doubao.exe')
   assert.ok(win.managed.endsWith('win-x64\\doubao.exe'))
   for (const [os, arch] of [['win32', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64']])
-    assert.equal(doubaoPaths(os, arch, '/home').release, undefined)
+    assert.equal(packagePaths('doubao', os, arch, '/home').release, undefined)
 })
 
 test('组件下载只接受完整且校验通过的内容，取消、中断、越界文件不进入安装', async t => {
@@ -192,6 +234,14 @@ test('扫码途中取消会停止登录，清除本次二维码和整个临时�
   await assert.rejects(readFile(await readFile(path, 'utf8')), { code: 'ENOENT' })
 })
 
+test('CodeBuddy 拒绝思考强度时提示换模型，不误报账号、网络或回显服务原文', () => {
+  for (const id of ['buddy', 'workbuddy']) {
+    const err = serviceFailure(id, '400 模型不支持该思考强度 private-only')
+    assert.match(err.message, /不支持当前的推理设置/)
+    assert.doesNotMatch(err.message, /网络|授权|登录|private-only/)
+  }
+})
+
 test('CodeBuddy 仅在声明微信授权时发出授权请求，不向工具发起会话、备课或文件访问', async t => {
   const dir = await scratch(t)
   for (const allowed of [false, true]) {
@@ -209,5 +259,58 @@ test('CodeBuddy 仅在声明微信授权时发出授权请求，不向工具发�
     if (allowed) await result
     else await assert.rejects(result, /authorize/)
     assert.equal(await readFile(log, 'utf8'), 'initialize \n' + (allowed ? 'authenticate internal\n' : ''))
+  }
+})
+
+test('一键安装使用平台对应的官方签名包清单，独立组件位于应用目录而非系统路径', async t => {
+  const dir = await scratch(t)
+  for (const [id, host] of [
+    ['codex', 'registry.npmjs.org'], ['agy', 'storage.googleapis.com'],
+    ['buddy', 'acc-1258344699.cos.accelerate.myqcloud.com'], ['doubao', 'lf-flow-web-cdn.doubao.com'],
+  ]) {
+    for (const action of ['install', 'login']) assert.equal(canSetup(id, action), true)
+    for (const os of ['darwin', 'win32']) for (const arch of ['arm64', 'x64']) {
+      const pkg = packagePaths(id, os, arch, '/home', null, os === 'darwin' ? dir : 'D:\\App Space')
+      const supported = id === 'doubao' ? (os === 'darwin') === (arch === 'arm64') :
+        !(id === 'buddy' && os === 'win32' && arch === 'arm64')
+      assert.equal(Boolean(pkg.managed), supported)
+      if (!supported) continue
+      const { release, managed, entry } = pkg
+      assert.ok(managed.startsWith(os === 'darwin' ? join(dir, 'assistants') : 'D:\\App Space\\assistants\\'))
+      assert.ok(managed.endsWith(entry))
+      assert.equal(entry.endsWith('.exe'), os === 'win32')
+      assert.equal(new URL(release.url).origin, 'https://' + host)
+      assert.ok(release.size > 0 && Number.isSafeInteger(release.size))
+      if (release.sha512) assert.match(release.sha512, /^[a-f0-9]{128}$/)
+      else assert.match(release.sha256, /^[a-f0-9]{64}$/)
+    }
+  }
+  for (const id of ['workbuddy', 'workbuddy-desktop', null, ['codex'], 'custom', 'constructor'])
+    assert.equal(canSetup(id, 'install'), false)
+  const bytes = Buffer.from('sample')
+  const release = { size: bytes.length, sha512: createHash('sha512').update(bytes).digest('hex') }
+  await downloadPackage(new Response(bytes), join(dir, 'ok'), release, AbortSignal.timeout(2000), () => {})
+  await assert.rejects(downloadPackage(new Response(Buffer.from('broken')), join(dir, 'bad'), release,
+    AbortSignal.timeout(2000), () => {}), /checksum/)
+  checkPackageEntries('vendor/test\ncodebuddy', 'vendor', 'codebuddy')
+  checkPackageEntries('antigravity', undefined, 'antigravity')
+  for (const path of ['other', 'vendor/../test', 'codebuddy/extra', 'codebuddy.exe', '/vendor/test'])
+    assert.throws(() => checkPackageEntries(path, 'vendor', 'codebuddy'))
+})
+
+test('Codex 和 Antigravity 浏览器授权完成后重查同一组件，失败不返回登录页面或账号信息', async t => {
+  const dir = await scratch(t)
+  for (const id of ['codex', 'agy']) for (const success of [true, false]) {
+    const file = join(dir, id + success + '.log')
+    const mock = await helper(dir, id + success, [
+      'const args=process.argv.slice(2).join(" ")',
+      'require("node:fs").appendFileSync(' + JSON.stringify(file) + ',args+"\\n")',
+      'console.error("sensitive example value")',
+      'if (args !== "login") process.exit(' + (success ? 0 : 1) + ')',
+    ].join('\n'))
+    const result = loginInBrowser(id, mock, AbortSignal.timeout(5000))
+    if (success) await result
+    else await assert.rejects(result, { message: 'login' })
+    assert.equal(await readFile(file, 'utf8'), 'login\nlogin ' + (id === 'agy' ? '--status' : 'status') + '\n')
   }
 })

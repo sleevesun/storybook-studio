@@ -247,9 +247,22 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         if nav.navigationType == .linkActivated, let url = nav.request.url,
-           url.absoluteString == "https://www.workbuddy.cn/" {
+           [
+               "https://www.workbuddy.cn/",
+               "https://www.doubao.com/work",
+               "https://www.codebuddy.cn/docs/cli/installation",
+               "https://developers.openai.com/codex/cli/",
+               "https://antigravity.google/docs/getting-started/?tab=cli",
+               "https://www.npmjs.com/package/@bytedance/doubao-cli"
+           ].contains(url.absoluteString) {
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
+            return
+        }
+        // 只允许来自当前工作台的本地 Blob 触发用户点击的文件下载。
+        if nav.shouldPerformDownload, nav.navigationType == .linkActivated,
+           nav.request.url?.absoluteString.hasPrefix("blob:" + bridge.origin.absoluteString) == true {
+            decisionHandler(.download)
             return
         }
         guard let url = nav.request.url,

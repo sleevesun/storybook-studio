@@ -278,14 +278,19 @@ async function printMode(req, c, exe, dir, files) {
   return jsonResult(result || answer, id)
 }
 
+// 豆包有些版本可以列出模型，但 ACP 不接收图片。选择卡片时只交换能力，不创建会话。
+export function checkDoubaoImages(exe, dir) {
+  return acpMode({ signal: AbortSignal.timeout(10000) }, { provider: 'doubao' }, exe, dir, true)
+}
+
 // ACP 只向本次会话交付图片块和提示词，拒绝工具、文件系统和终端请求。
-async function acpMode(req, c, exe, dir) {
+async function acpMode(req, c, exe, dir, checkOnly = false) {
   const { provider: id, model } = c
   const env = { ...safeEnv }
   const commands = {
     gemini: ['--acp', '--model', model, '--extensions', 'none', '--allowed-mcp-server-names', '__none__'],
     qwen: ['--acp', '--safe-mode', '--model', model, '--max-tool-calls', '0'],
-    doubao: ['acp', 'serve', '--model', model, '--permission-mode', 'plan'],
+    doubao: ['acp', 'serve', ...(model ? ['--model', model] : []), '--permission-mode', 'plan'],
     kimi: ['acp'],
     agy: ['acp'],
     opencode: ['acp'],
@@ -359,7 +364,9 @@ async function acpMode(req, c, exe, dir) {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'storybook-studio', version: '1.3.0' },
     })
-    if (init.agentCapabilities?.promptCapabilities?.image !== true)
+    const acceptsImages = init.agentCapabilities?.promptCapabilities?.image === true
+    if (checkOnly) return acceptsImages
+    if (!acceptsImages)
       throw new ServiceError(tools[id].name + ' 未提供直接图片输入，请更新工具或使用视觉 API。', 'vision')
     const session = await call('session/new', { cwd: dir, mcpServers: [] })
     const sessionId = session.sessionId

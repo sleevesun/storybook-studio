@@ -63,6 +63,11 @@ test('四级检测跑正式的两页备课，同一模型，校验落盘，重�
   assert.deepEqual(events.filter(e => e.check?.status === 'passed').map(e => e.check.stage),
     ['tool', 'account', 'vision', 'lesson'])
   assert.equal(events.at(-1).result.ready, true)
+  const example = events.find(e => e.check?.stage === 'lesson' && e.check.status === 'passed').check.sample
+  assert.equal(example.length, 2)
+  assert.deepEqual(example[0].lines, [{ en: 'Look at the bear.', zh: '看小熊。' }])
+  assert.equal(example[1].how, sample().pages[1].coach.how)
+  assert.equal((await app.get()).sample, undefined)
   assert.equal(seen.length, 4)
   assert.ok(seen.every(c => c === seen[0] && c.provider === b.provider && c.model === b.model))
   assert.equal((await app.get()).ready, true)
@@ -127,7 +132,10 @@ test('助手安装和登录只接受确认后的固定操作，拒绝外部参�
     { provider: 'doubao', action: 'login', confirm: false },
     { provider: 'doubao', action: 'install', confirm: true, url: 'https://example.org/' },
     { provider: 'buddy', action: 'login', confirm: true, args: ['unexpected'] },
-    { provider: 'buddy', action: 'install', confirm: true },
+    { provider: 'workbuddy', action: 'install', confirm: true },
+    { provider: 'codex', action: 'install', confirm: true, dir: '/tmp' },
+    { provider: ['agy'], action: 'login', confirm: true },
+    { provider: 'toString', action: 'install', confirm: true },
     { provider: 'workbuddy', action: 'login', confirm: true },
     { provider: 'doubao', action: 'other', confirm: true },
   ]) assert.equal((await request('assistant/setup', data)).status, 400)
@@ -412,4 +420,40 @@ test('导读缺项时只补导读，已通过的逐页讲稿不重写，错误�
     }), label)
     assert.equal(count, 2)
   }
+})
+
+test('客户端本页讲读要求不含书库或家庭资料，回复只作预览，页码、译文及字段须完整', async t => {
+  let calls = 0
+  const { get, request } = await start(t, { invoke: async () => { calls++; return sample() } })
+  const before = await get()
+  const base = { number: 2, total: 4, teachLang: 'en' }
+  const call = data => request('assistant/page', { ...base, ...data })
+  const { prompt } = await (await call({ action: 'prompt', level: 1, preference: '注意动作',
+    title: '私有书名', name: '家庭昵称', notes: '笔记内容', ageMonths: 20, secret: 'private value' })).json()
+  assert.match(prompt, /第 2 页/)
+  assert.match(prompt, /注意动作/)
+  assert.doesNotMatch(prompt, /私有书名|家庭昵称|笔记内容|private value|年龄月数/)
+  const page = sample().pages[1]
+  const reply = '以下为讲稿\n```json\n' + JSON.stringify(page) + '\n```\n完毕'
+  assert.deepEqual((await (await call({ action: 'preview', reply })).json()).page, page)
+  const fault = async text => {
+    const response = await call({ action: 'preview', reply: text })
+    assert.equal(response.status, 400)
+    return (await response.json()).repair
+  }
+  const correction = await fault(JSON.stringify({ ...page, title: 'untrusted', coach: { ...page.coach, lines: [] } }))
+  assert.match(correction, /第 2 页.*coach.lines.*完整 JSON/)
+  assert.doesNotMatch(correction, /untrusted/)
+  assert.match(await fault('untrusted'), /JSON 可解析/)
+  assert.equal(await fault(JSON.stringify({ ...page, number: 1 })), undefined)
+  for (const data of [
+    { action: 'wrong' }, { action: 'prompt', level: 4 }, { action: 'prompt', number: 0, level: 1 },
+    { action: 'preview', reply: '无法处理' }, { action: 'preview', reply, number: 1 },
+    { action: 'preview', reply: JSON.stringify({ ...page, coach: { ...page.coach, lines: [] } }) },
+    { action: 'preview', reply: JSON.stringify({ ...page, script: '缺少英文' }) },
+    { action: 'preview', reply: JSON.stringify({ ...page, extra: 'untrusted' }) },
+    { action: 'preview', reply: JSON.stringify({ pages: sample().pages }) },
+  ]) assert.equal((await call(data)).status, 400)
+  assert.equal(calls, 0)
+  assert.deepEqual(await get(), before)
 })

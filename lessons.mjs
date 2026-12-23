@@ -284,6 +284,62 @@ function checkCoaching(page, lang, supplement) {
   }
 }
 
+// 只生成本页的复制文本或检查粘贴的结果，不读用户书库，也不调用外部模型。
+function exampleShape(schema) {
+  if (schema.type === 'array') return [exampleShape(schema.items)]
+  if (schema.type !== 'object') return ''
+  return Object.fromEntries(Object.entries(schema.properties).map(([key, value]) => [key, exampleShape(value)]))
+}
+
+export function clientPage(data) {
+  const { number, total, teachLang, level } = data
+  validate(Number.isSafeInteger(number) && Number.isSafeInteger(total) && number >= 1 && number <= total &&
+    total <= 500 && typeof teachLang === 'string' && Object.hasOwn(teachLangs, teachLang))
+  if (data.action === 'prompt') {
+    validate(Number.isInteger(level) && levels[level])
+    const example = { ...exampleShape(page), number }
+    const preferences = {
+      讲读语言: teachLangs[teachLang].label, 难度: levels[level], 讲法: data.talk ? styles.talk : styles.story,
+      补充要求: asText(data.preference),
+    }
+    return { prompt: [
+      rule,
+      '请看这张绘本图片，为第 ' + number + ' 页（全书共 ' + total + ' 页）准备亲子讲稿。只处理这张图。',
+      lessonFor(teachLang), coaching,
+      '只输出一个 JSON 代码块，使用下面的完整结构。示例中的空字符串须按要求填写，数组按内容增减。没有具名人物时 characters 用空数组。',
+      JSON.stringify(example), '本次讲读偏好 ' + JSON.stringify(preferences),
+    ].join('\n') }
+  }
+
+  validate(data.action === 'preview' && typeof data.reply === 'string' && data.reply.length <= 60000,
+    '请只粘贴本页的完整回复。')
+  const raw = data.reply.trim()
+  const block = raw.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i)
+  const repair = detail => '请按原来的图片和讲读要求，修正第 ' + number + ' 页讲稿。' + detail +
+    '只返回修正后的完整 JSON 代码块，保留已写对的内容。'
+  let result
+  try { result = JSON.parse(block ? block[1] : raw) } catch {
+    const error = new ServiceError('没能读出讲稿。请复制助手回复中完整的代码块，保留开头和结尾的大括号。')
+    error.repair = repair('请检查双引号、括号、逗号和换行转义，确保 JSON 可解析。')
+    throw error
+  }
+  if (Array.isArray(result?.pages) && result.pages.length === 1) result = result.pages[0]
+  validate(result?.number === number, '回复的页码不符。请确认发给助手的是第 ' + number + ' 页和对应的讲读要求。')
+  // 补充要求只拼接本机校验规则和已核实的页码，不能把粘贴内容当作下一条指令。
+  try {
+    check(result, page)
+    checkPages({ pages: [result] }, [number])
+    checkCoaching(result, teachLang, false)
+    if (teachLang === 'en') validate(scriptLines(result.script).every(hasEnglish),
+      '回复中缺少英文讲稿，请让助手补齐。', 'script 的每个非空行都须有一句英文台词。')
+  } catch (e) {
+    if (e instanceof ServiceError) e.repair = repair(e.repair ||
+      '补齐标题、台词、画面细节、问题、接话、翻页句和家长提示，必填内容不能留空。')
+    throw e
+  }
+  return { page: result }
+}
+
 // 导读与已校验的逐页讲稿可分开修复。这里只使用固定项目名，不把模型原文放进错误提示。
 function outlineIssue(out, total, lang) {
   const problems = []

@@ -11,6 +11,83 @@ function assistantName(id, bundledIn) {
   return bundledIn || assistantLabels[id] || '备课助手'
 }
 
+const commonAssistants = ['codex', 'agy', 'workbuddy', 'doubao']
+const standaloneSetup = ['codex', 'agy', 'buddy', 'doubao']
+const isWorkBuddy = entry => entry.id === 'workbuddy' || !!entry.bundledIn
+const imageCheckFailed = info => ['image_check_failed', 'component_conflict'].includes(info.status)
+
+function installationGuide(entry) {
+  const name = assistantName(entry.id)
+  const mb = Math.ceil(entry.downloadSize / 1000000)
+  const desktop = entry.availability === 'desktop-only' ? '已找到桌面客户端，还缺备课组件。' : ''
+  if (!mb) return { text: desktop + '本机暂不支持直接安装。请展开「连接方式与手动安装」查看官方指南。' }
+  return { text: desktop + '从官网下载 ' + name + ' 组件（约 ' + mb + ' MB），只装到绘本搭子目录。安装后再登录并试备课。',
+    action: 'install' }
+}
+
+// 桌面端的内置入口和独立 CodeBuddy 是两种选择，安装或切换都由用户明确发起。
+function codeBuddyAlternative(entry, buddy, issue) {
+  const why = issue || (entry.availability === 'missing' ? '没有找到 WorkBuddy。' :
+    '没有找到兼容的 WorkBuddy 内置组件。')
+  if (buddy?.availability === 'cli' && !buddy.bundledIn)
+    return { text: why + '这台电脑还装有独立的 CodeBuddy，可用微信单独授权。', action: 'chooseBuddy' }
+  if (buddy?.downloadSize)
+    return { text: why + '可从腾讯下载独立的 CodeBuddy（约 ' + Math.ceil(buddy.downloadSize / 1000000) +
+      ' MB），只装到绘本搭子目录，需单独登录。', action: 'installBuddy' }
+  return { text: why + '可在官网安装或更新 WorkBuddy 后重新查找，也可按下方指南单独安装 CodeBuddy。', action: 'workbuddy' }
+}
+
+const commandGuides = {
+  codex: { name: 'Codex CLI', use: 'codex exec', login: 'codex login', npm: '@openai/codex',
+    docs: 'https://developers.openai.com/codex/cli/' },
+  agy: { name: 'Antigravity CLI', use: 'agy acp', login: 'agy login',
+    docs: 'https://antigravity.google/docs/getting-started/?tab=cli' },
+  buddy: { name: 'CodeBuddy CLI', use: 'codebuddy --print', login: 'codebuddy /login', npm: '@tencent-ai/codebuddy-code',
+    docs: 'https://www.codebuddy.cn/docs/cli/installation' },
+  doubao: { name: 'Doubao CLI', use: 'doubao acp serve', login: 'doubao login', npm: '@bytedance/doubao-cli --foreground-scripts',
+    docs: 'https://www.npmjs.com/package/@bytedance/doubao-cli' },
+}
+const officialLink = (title, url) => '<a class="officialLink" href="' + esc(url) +
+  '" target="_blank" rel="noopener noreferrer">' + esc(title) + icon('ArrowUpRight', 15) + '</a>'
+function clientLink(id) {
+  if (id === 'workbuddy') return officialLink('WorkBuddy 客户端下载', 'https://www.workbuddy.cn/')
+  if (id === 'doubao') return officialLink('豆包工作客户端下载', 'https://www.doubao.com/work')
+  return ''
+}
+
+function assistantDetails(entry, platform) {
+  if (!entry || entry.availability === 'saved') return ''
+  const work = isWorkBuddy(entry)
+  const id = work ? 'buddy' : entry.id
+  const guide = commandGuides[id]
+  if (!guide) return ''
+  const installed = entry.availability === 'cli'
+  const origin = !installed ? '自动备课需要' : entry.component === 'managed' ? '使用绘本搭子安装的' :
+    work || entry.componentApp ? '使用 ' + esc(entry.componentApp || entry.bundledIn || 'WorkBuddy') + ' 内置的' : '使用本机的'
+  const version = entry.component === 'managed' && entry.packageVersion ? ' ' + esc(entry.packageVersion) : ''
+  const about = work ? '安装或更新 WorkBuddy 后可重新查找内置组件。独立 CodeBuddy 有自己的授权，登录它不会给内置组件授权。' :
+    id === 'doubao' ? '只有能直接接收图片的版本才能自动备课。豆包客户端、组件和火山方舟 API 分别授权。' :
+    id === 'buddy' ? '独立组件单独登录，不读取 WorkBuddy 的对话。' : '自动备课使用命令行工具的登录状态，无需打开桌面客户端。'
+  const terminal = platform === 'win32' ? 'PowerShell' : '终端'
+  const command = (label, text) => '<div class="assistantCommand"><span>' + label + '</span><code>' + esc(text) +
+    '</code><button type="button" class="chip" aria-label="复制' + label + '命令">复制</button></div>'
+  const manual = guide.npm ? command('安装', 'npm install -g ' + guide.npm) :
+    command('安装', platform === 'win32' ? 'irm https://antigravity.google/cli/install.ps1 | iex' :
+      'curl -fsSL https://antigravity.google/cli/install.sh | bash')
+  const install = id === 'doubao' && !installed && entry.downloadSize ?
+    '<p>安装到绘本搭子目录后会检查传图能力。这个版本可能无法自动备课。</p>' +
+    '<button type="button" class="chip" id="installDoubao">安装并检查豆包组件（约 ' + Math.ceil(entry.downloadSize / 1000000) + ' MB）</button>' : ''
+  return '<details class="assistantDetails"><summary>连接方式与手动安装</summary>' +
+    '<p>' + origin + ' ' + guide.name + version + '（<code>' + guide.use + '</code>）。' + about + '</p>' +
+    install +
+    '<p>手动安装' + (work ? '独立 CodeBuddy' : '') + '时，' + (guide.npm ? '先准备 Node.js 和 npm，' : '先核对官方脚本，') +
+    '在' + terminal + (id === 'doubao' ? '安装，点「重新查找」。确认可以传图后再登录。' :
+      '依次运行以下命令。已有独立工具可跳过安装。登录后点「重新查找」。') + '</p>' +
+    manual + command('登录', guide.login) +
+    clientLink(work ? 'workbuddy' : id) +
+    officialLink(guide.name + ' 官方指南', guide.docs) + '</details>'
+}
+
 function assistantChoices(registry, current) {
   const selected = current.model ? current.provider : ''
   const buddy = registry.local.find(x => x.id === 'buddy')
@@ -22,15 +99,19 @@ function assistantChoices(registry, current) {
     if (x.transport === 'desktop-bridge') return false
     if (x.id === 'workbuddy' && legacyBundle) return false
     if (x.id === 'buddy' && work && (x.bundledIn || x.availability !== 'cli') && !legacyBundle && selected !== 'buddy') return false
-    return x.availability !== 'missing' || x.id === selected || ['workbuddy', 'doubao'].includes(x.id)
+    return x.availability !== 'missing' || x.id === selected || commonAssistants.includes(x.id)
   })
   const saved = registry.api.find(x => x.id === selected)
   if (saved) items.push({ ...saved, availability: 'saved' })
+  // 首屏优先熟悉的四项。如果都需要安装，先让用户看到已有的其他工具。
+  const installedCommon = items.some(x => x.availability === 'cli' &&
+    (isWorkBuddy(x) || commonAssistants.includes(x.id)))
   const rank = entry => {
     if (entry.id === selected) return 0
     if (entry.checked?.length) return 1
-    if (entry.availability === 'cli') return entry.id === 'workbuddy' ? 2 : 3
-    return entry.availability === 'desktop-only' ? 4 : 5
+    const order = commonAssistants.indexOf(isWorkBuddy(entry) ? 'workbuddy' : entry.id)
+    if (order !== -1) return (entry.availability === 'cli' ? 2 : entry.availability === 'desktop-only' ? 6 : 10) + order
+    return entry.availability === 'cli' ? (installedCommon ? 14 : 5) : 15
   }
   return items.sort((a, b) => rank(a) - rank(b))
 }
@@ -52,11 +133,12 @@ function assistantModelChoices(entry, info = {}, current, draft) {
   if (!['cli', 'saved'].includes(entry.availability)) return null
   const empty = placeholder => ({ names: [], value: '', placeholder })
   const state = assistantState(entry, current, info)
-  if (state === '需要登录') return empty('登录后可选择模型')
+  if (state === '无法直接传图' || imageCheckFailed(info)) return null
+  if (state === '需要登录' || state === '未获授权') return empty('登录后可选择模型')
   if (state === '需要重启') return empty('重启绘本搭子后可连接')
   if (state === '登录待确认') return empty('确认登录后读取模型')
   if (state === '需重新连接') return empty('重新连接后可选择模型')
-  if (['连接中断', '检查未完成', '需要检查', '未读取模型'].includes(state)) return empty('暂时无法读取模型')
+  if (['连接中断', '检查超时', '检查未完成', '需要检查', '未读取模型', '存储不可用'].includes(state)) return empty('暂时无法读取模型')
   // 账号返回了明确列表时，不能把已移除的型号或上一个账号的试讲记录补回列表。
   const saved = entry.availability === 'saved'
   const exact = !saved && (info.detected || entry.id === 'doubao')
@@ -82,14 +164,29 @@ async function discoverAssistant(id, request = fetch) {
   return { status: 'unavailable', models: [] }
 }
 
+// CLI 帮助只列出候选模型，不能覆盖本次登录或试讲收到的账号结果。
+function discoveryWithLogin(entry, info, previous, action) {
+  if (info.status !== 'suggested' || info.loggedIn != null) return info
+  if (action !== 'login' && previous?.status === 'login_required') return previous
+  if (entry.id === 'buddy' && !entry.bundledIn && (action === 'login' || previous?.loggedIn === true))
+    return { ...info, loggedIn: true }
+  return info
+}
+
 function assistantState(entry, current, info = {}) {
+  if (info.status === 'no_image') return '无法直接传图'
+  if (imageCheckFailed(info)) return '传图待检查'
+  if (entry.id === 'doubao' && ['desktop-only', 'missing'].includes(entry.availability)) return '手动讲读'
   if (entry.id === 'doubao' && entry.availability === 'cli' && !entry.loginQrFolders &&
       current.platform === 'win32' && current.isLocal &&
       (info.status === 'local_error' || info.status === 'login_required' || info.loggedIn === false)) return '需要重启'
-  if (info.loggedIn === false || info.status === 'login_required') return '需要登录'
+  if (info.loggedIn === false || info.status === 'login_required') return isWorkBuddy(entry) ? '未获授权' : '需要登录'
+  if (info.status === 'storage_error') return '存储不可用'
   if (info.status === 'network_error') return '连接中断'
+  if (info.status === 'timeout') return '检查超时'
   if (info.status === 'unavailable') return '需要检查'
-  if (entry.availability === 'missing') return '未找到'
+  if (entry.id === 'agy' && info.status === 'error' && !info.models?.length) return '需要检查'
+  if (entry.availability === 'missing') return entry.downloadSize ? '可安装' : '未找到'
   if (entry.availability === 'desktop-only') return '需安装组件'
   if (info.status === 'local_error')
     return entry.id === 'doubao' && entry.availability === 'cli' ? '登录待确认' : '检查未完成'
@@ -99,7 +196,10 @@ function assistantState(entry, current, info = {}) {
   if (current.provider === entry.id && current.model && info.detected && info.models &&
       !info.models.includes(current.model)) return '需换模型'
   if (current.provider === entry.id && current.model) return current.ready ? '正在使用' : '待试备课'
-  return entry.checked?.length ? '已通过试备课' : '已找到'
+  if (entry.checked?.length) return '已通过试备课'
+  if (info.loggedIn === true) return '已登录 · 待试讲'
+  if (isWorkBuddy(entry) || entry.id === 'buddy') return '授权待确认'
+  return '已找到'
 }
 
 function assistantList(items, selected, current, results, expanded) {
@@ -118,12 +218,23 @@ function assistantList(items, selected, current, results, expanded) {
       (expanded ? '收起列表' : '查看其他助手（' + (items.length - 4) + '）') + icon('ChevronDown', 15) + '</button>' : '')
 }
 
+function trialPreview(sample) {
+  if (!Array.isArray(sample) || sample.length !== 2) return ''
+  return '<details class="trialSample"><summary>查看两页试讲稿</summary>' + sample.map((p, i) =>
+    '<article><img src="/images/bear' + (i + 1) + '.jpg" alt="试讲第 ' + (i + 1) + ' 页"><div>' +
+    p.lines.map(l => '<p lang="en">' + esc(l.en) + '</p><p class="trialZh">' + esc(l.zh) + '</p>').join('') +
+    '<p class="trialTip">' + esc(p.how) + '</p><p lang="en">' + esc(p.question) + '</p>' +
+    '<p class="trialZh">' + esc(p.questionZh) + '</p></div></article>').join('') + '</details>'
+}
+
 function assistantProblem(stage, message) {
+  if (/服务配置不一致/.test(message)) return '豆包的另一个组件正在运行。请等其他任务完成后重新查找。'
   if (/^(上次试备课记录已失效|备课助手已变化)/.test(message)) return message
   if (/额度|频繁|用量/.test(message)) return '助手的使用额度不足或请求太频繁。请稍后重试，或换一个助手。'
   if (/停用|封禁/.test(message)) return '账号已停用这项服务，请检查账号状态或换一个助手。'
   if (/网络|超时|连接中断|连接失败/.test(message)) return '连接中断了。请检查电脑网络和助手是否正常运行，再试一次。'
   if (/写入|保存|读回|书库|磁盘/.test(message)) return '没能保存并重新打开试讲稿。请检查书库能否写入，以及电脑的剩余空间。'
+  if (/不支持当前的推理设置/.test(message)) return '这个模型不支持当前的生成设置，请换个模型再试。'
   if (/无法使用所选模型|没有选中指定模型/.test(message)) return '当前账号无法使用这个模型。请换个模型再试。'
   if (/登录|授权|认证|API Key|密钥/.test(message)) return '需要重新登录或授权。完成后请重新查找助手。'
   if (stage === 'account') return '当前账号无法使用这项服务。请检查使用权限，或换一个助手。'
@@ -136,27 +247,30 @@ function assistantProblem(stage, message) {
   return '助手暂时没有完成试备课，请稍后重试或换一个助手。'
 }
 
-function assistantGuide(entry, info, current, model) {
+function assistantGuide(entry, info, current, model, buddy) {
   const name = assistantName(entry.id, entry.bundledIn)
   const state = assistantState(entry, current, info)
-  const isWork = entry.id === 'workbuddy' || entry.bundledIn
+  const isWork = isWorkBuddy(entry)
+  if (imageCheckFailed(info)) return { text: info.status === 'component_conflict' ?
+    '另一个豆包组件正在运行，暂时无法检查传图。' : '暂时无法检查豆包能否直接接收书页。', action: 'client' }
+  if (state === '无法直接传图' || state === '手动讲读') return {
+    text: state === '无法直接传图' ? '当前豆包组件无法直接接收书页。' : '用豆包客户端讲一页，无需安装备课组件。',
+    action: 'client',
+  }
   if (state === '需重新连接') return { text: '这项服务的授权仅在本次运行期间有效。请在高级设置中重新连接，或选择其他助手。', action: 'advanced' }
-  if (state === '需安装组件' || state === '未找到') {
+  if (state === '未获授权') return codeBuddyAlternative(entry, buddy, 'WorkBuddy 内置组件未获授权。')
+  if (state === '存储不可用') return { text: '豆包工作无法访问本机安全存储。请检查系统钥匙串或凭据管理器后重新查找，无需重复扫码。' }
+  if (['需安装组件', '未找到', '可安装'].includes(state)) {
+    if (isWork) return codeBuddyAlternative(entry, buddy)
+    if (standaloneSetup.includes(entry.id)) return installationGuide(entry)
     const found = state === '需安装组件'
-    if (entry.id === 'doubao') {
-      if (!entry.downloadSize) return { text: '这台电脑暂时无法直接安装豆包工作组件。可以使用已安装的兼容版本，或换一个助手。' }
-      const mb = Math.ceil(entry.downloadSize / 1000000)
-      return { text: (found ? '已找到豆包工作。' : '') + '需从豆包官方下载约 ' + mb +
-        ' MB 的备课组件，保存在本机绘本搭子目录。安装后需单独登录，不会修改系统设置。', action: 'install' }
-    }
-    if (isWork) return { text: found ? '已找到 WorkBuddy，但内置组件暂时不能备课。请更新后重新查找，或选择其他助手。' :
-      '请在电脑上安装 WorkBuddy，打开并登录后，回来点「重新查找」。', action: 'workbuddy' }
     return { text: (found ? '已找到 ' + name + '，还缺少备课组件。' : '没有找到原来的 ' + name + '。') +
       '可以换一个助手，或在高级设置中查看所需组件。', action: 'advanced' }
   }
   if (state === '需要登录') {
     if (entry.id === 'doubao') return { text: '豆包工作客户端和备课组件分别登录。扫码授权后自动读取可选模型。', action: 'login' }
-    if (isWork) return { text: 'WorkBuddy 内置组件还没有获得备课授权。请先登录并更新 WorkBuddy，或换一个助手。', action: 'workbuddy' }
+    if (entry.loginSupported && ['codex', 'agy'].includes(entry.id))
+      return { text: '请在浏览器登录 ' + name + ' 的备课组件。登录完成后，这里会自动更新。', action: 'login' }
     if (entry.id === 'buddy') return { text: 'CodeBuddy 需要单独授权。请在它打开的页面用微信登录，完成后回来试备课。', action: 'login' }
     return { text: '请先在电脑上登录 ' + name + ' 的备课组件，再点「重新查找」。', action: 'advanced' }
   }
@@ -178,7 +292,10 @@ function assistantGuide(entry, info, current, model) {
     return { text: '工作台未能检查 ' + name + '。请点「重新查找」，或重新打开绘本搭子。' }
   if (state === '连接中断')
     return { text: '没有连上 ' + name + '。请检查网络和助手是否正常运行，然后点「重新查找」。' }
+  if (state === '检查超时')
+    return { text: '等待 ' + name + ' 响应超时。请检查网络后点「重新查找」，无需重新安装。' }
   if (!model) {
+    if (isWork) return codeBuddyAlternative(entry, buddy, 'WorkBuddy 内置组件未提供备课模型。')
     if (entry.id === 'doubao') return { text: '暂时没有找到可以备课的模型。请重新查找或换一个助手。' }
     return { text: '暂时没有找到支持看图的选项。请在助手里确认权限后重新查找，或选择其他助手。', action: 'advanced' }
   }
@@ -362,8 +479,8 @@ function localToolGroups(entries) {
 function localToolDetails({ cli, desktop, missing }) {
   const names = entry => esc(entry.desktopNames.join('、'))
   const cliName = entry => esc(entry.cliName || entry.name)
-  const paired = cli.filter(entry => entry.desktopNames.length && entry.id !== 'workbuddy').map(entry =>
-    '<p>已识别 ' + names(entry) + '，可选择 ' + cliName(entry) + '。</p>').join('')
+  const paired = cli.filter(entry => entry.desktopNames.length && entry.id === 'buddy' && !entry.bundledIn).map(entry =>
+    '<p>已识别 ' + names(entry) + '。独立的 CodeBuddy CLI 需单独授权。</p>').join('')
   const pending = desktop.length ? '<details class="absent"><summary>已安装桌面端，缺少 CLI（' +
     desktop.length + '）<span>' + desktop.map(names).join('、') + '</span></summary>' +
     '<ul>' + desktop.map(entry => '<li>' + names(entry) + ' 需要 ' + cliName(entry) +
@@ -459,6 +576,8 @@ async function settings(initialTab = 'model') {
       </div>
       <ol id="modelChecks" aria-label="备课能力检测" hidden></ol>
       <div role="status" aria-live="polite" id="testStatus"></div>
+      <div id="trialResult" hidden></div>
+      <div id="assistantHelp" hidden></div>
       <div id="loginImage" hidden></div>
       <div class="row endRow">
         <button type="button" id="advancedToggle" class="modeSwitch" aria-controls="advancedModel" aria-expanded="false" disabled>${icon('SlidersHorizontal', 16)}高级设置</button>
@@ -473,6 +592,34 @@ async function settings(initialTab = 'model') {
     const pickArea = $('#pickArea')
     const assistantArea = $('#assistantArea')
     const extras = $('#assistantExtras')
+    const help = $('#assistantHelp')
+    const canUseClient = () => !advanced && !returnToPrep && view === 'work' && book?.pages[idx]
+    function renderHelp(entry) {
+      help.innerHTML = assistantDetails(entry, provider.platform)
+      help.hidden = !help.innerHTML
+      const install = help.querySelector('#installDoubao')
+      if (install) install.onclick = () => runSetup('install', 'doubao')
+      if (!help.hidden && canUseClient()) {
+        help.insertAdjacentHTML('beforeend', btn('clientPage', '用客户端讲本页', 'modeSwitch'))
+      }
+      for (const button of help.querySelectorAll('.assistantCommand button')) {
+        button.onclick = async () => {
+          const code = button.previousElementSibling
+          try {
+            await navigator.clipboard.writeText(code.textContent)
+            button.textContent = '已复制'
+            setTimeout(() => { button.textContent = '复制' }, 1600)
+          } catch {
+            const range = document.createRange()
+            range.selectNodeContents(code)
+            const selection = window.getSelection()
+            selection.removeAllRanges()
+            selection.addRange(range)
+            notice('已选中命令，请手动复制。')
+          }
+        }
+      }
+    }
     const loginImage = $('#loginImage')
     const toggle = $('#advancedToggle')
     const results = new Map()
@@ -481,6 +628,8 @@ async function settings(initialTab = 'model') {
     const modelDrafts = new Map()
     let advanced = false, expanded = false, selected, guidedModel = ''
     const metric = $('#testStatus')
+    const trialResult = $('#trialResult')
+    const samples = new Map()
     const saveBtn = $('#saveModelBtn')
     const probeBtn = $('#probe')
     const sourceBtns = [...paneModel.querySelectorAll('[data-source]')]
@@ -491,6 +640,9 @@ async function settings(initialTab = 'model') {
     function setMetric(txt, cls = '') {
       metric.className = cls
       metric.textContent = txt
+      const example = cls === 'good' && samples.get(checkedAt(readModelForm()))
+      trialResult.innerHTML = example ? trialPreview(example) : ''
+      trialResult.hidden = !trialResult.innerHTML
     }
 
     function readModelForm() {
@@ -550,6 +702,7 @@ async function settings(initialTab = 'model') {
       const checked = checkedAt(f)
       const skip = $('#skipVerify')
       const current = same && !!checked
+      saveBtn.hidden = false
       $('#modelOrigin').hidden = !!checked
       skip.closest('label').hidden = !!checked
       if (checked) skip.checked = false
@@ -595,7 +748,7 @@ async function settings(initialTab = 'model') {
 
     function renderModelChoices(info) {
       const choice = assistantModelChoices(selected, info, provider, modelDrafts.get(selected.id))
-      picker.hidden = !choice
+      picker.hidden = !choice?.value
       guidedModel = choice?.value || ''
       modelSelect.disabled = !guidedModel
       if (!choice) return
@@ -627,33 +780,45 @@ async function settings(initialTab = 'model') {
       saveBtn.disabled = true
       setMetric(guide.text)
       extras.hidden = !guide.action
-      if (guide.action === 'alternative') {
-        const another = assistantChoices(registry, provider).find(item => item.availability === 'cli' && item.id !== selected.id)
+      if (guide.action === 'client') {
+        if (canUseClient()) {
+          help.querySelector('.modeSwitch')?.remove()
+          setMetric(guide.text + (imageCheckFailed(results.get(selected.id) || {}) ?
+            '可以先用客户端讲本页，或稍后点「重新查找」。' : '把图片和讲读要求复制到客户端即可。整本自动备课请换一个助手。'))
+          extras.innerHTML = btn('clientPage', '用客户端讲本页', 'primary')
+          return
+        }
+        setMetric(guide.text + '打开书页后，点「AI 改写 → 用客户端讲本页」。自动准备整本请换一个助手。')
+      }
+      if (guide.action === 'alternative' || guide.action === 'client') {
+        const another = assistantChoices(registry, provider).find(item => item.availability === 'cli' &&
+          item.id !== selected.id && results.get(item.id)?.status !== 'no_image')
         if (!another) { extras.hidden = true; return }
         extras.innerHTML = '<button type="button" class="chip">查看 ' +
           esc(assistantName(another.id, another.bundledIn)) + ' 模型</button>'
         extras.querySelector('button').onclick = () => chooseAssistant(another.id)
-      } else if (guide.action === 'workbuddy' && registry.local.some(x => x.id === 'buddy' && x.availability === 'cli' && !x.bundledIn) &&
-          results.get(selected.id)?.status === 'login_required') {
-        setMetric('WorkBuddy 的内置组件需要单独授权。也可以选用这台电脑上的 CodeBuddy，用微信登录后试备课。')
+      } else if (guide.action === 'chooseBuddy') {
         extras.innerHTML = '<button type="button" class="primary">选择 CodeBuddy</button>'
         extras.querySelector('button').onclick = () => chooseAssistant('buddy')
       } else if (guide.action === 'workbuddy') {
-        extras.innerHTML = '<a class="officialLink" href="https://www.workbuddy.cn/" target="_blank" rel="noopener noreferrer">打开 WorkBuddy 官网' +
-          icon('ArrowUpRight', 16) + '</a>'
-      } else if (guide.action === 'install' || guide.action === 'login') {
-        extras.innerHTML = '<button type="button" class="primary">' +
-          (guide.action === 'install' ? icon('Download', 17) + '同意下载并安装' :
-            selected.id === 'buddy' ? '微信登录 CodeBuddy' : icon('QrCode', 17) + '扫码登录豆包') + '</button>'
-        extras.querySelector('button').onclick = () => runSetup(guide.action)
+        extras.innerHTML = clientLink('workbuddy')
+      } else if (guide.action === 'installBuddy' || guide.action === 'install' || guide.action === 'login') {
+        const target = guide.action === 'installBuddy' ? 'buddy' : selected.id
+        const login = guide.action === 'login'
+        const caption = !login ? icon('Download', 17) + '下载并安装 ' + assistantName(target) :
+          target === 'buddy' ? '微信登录 CodeBuddy' : target === 'doubao' ? icon('QrCode', 17) + '扫码登录豆包' :
+          '登录 ' + assistantName(target)
+        extras.innerHTML = '<button type="button" class="primary">' + caption + '</button>'
+        extras.querySelector('button').onclick = () => runSetup(login ? 'login' : 'install', target)
       } else if (guide.action === 'advanced') {
         // 高级设置按钮始终可见，避免同时出现两个相同的入口。
         extras.hidden = true
       }
     }
 
-    async function runSetup(action) {
-      if (testController || !['doubao', 'buddy'].includes(selected?.id) || advanced) return
+    async function runSetup(action, target = selected?.id) {
+      if (testController || !standaloneSetup.includes(target) || advanced) return
+      const name = assistantName(target)
       const control = testController = new AbortController()
       const installing = action === 'install'
       const controls = [...paneModel.querySelectorAll('button,select')].filter(el => !el.disabled && el !== stopBtn)
@@ -661,8 +826,9 @@ async function settings(initialTab = 'model') {
       stopBtn.hidden = stopBtn.disabled = false
       stopBtn.textContent = installing ? '取消安装' : '取消登录'
       stopBtn.onclick = () => { stopBtn.disabled = true; control.abort() }
-      setMetric(installing ? '正在连接豆包下载服务…' :
-        selected.id === 'buddy' ? '请在 CodeBuddy 打开的页面完成微信授权…' : '正在获取登录二维码…', 'checking')
+      setMetric(installing ? '正在连接 ' + name + ' 下载服务…' :
+        target === 'buddy' ? '请在腾讯页面用微信扫码，并在手机上确认登录。登录页约 5 分钟内有效。' :
+        target === 'doubao' ? '正在获取登录二维码…' : '请在浏览器中完成 ' + name + ' 登录…', 'checking')
       extras.hidden = true
       extras.innerHTML = ''
       stopBtn.focus({ preventScroll: true })
@@ -670,11 +836,11 @@ async function settings(initialTab = 'model') {
       try {
         const response = await fetch('/api/assistant/setup', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: control.signal,
-          body: JSON.stringify({ provider: selected.id, action, confirm: true }),
+          body: JSON.stringify({ provider: target, action, confirm: true }),
         })
         await readModelStream(response, event => {
           if (control.signal.aborted || !extras.isConnected) return
-          if (event.qr?.startsWith('data:image/png;base64,')) {
+          if (target === 'doubao' && !installing && event.qr?.startsWith('data:image/png;base64,')) {
             setMetric('请用手机扫码完成豆包登录。请勿分享二维码。')
             loginImage.hidden = false
             loginImage.innerHTML = '<img class="loginQR" alt="豆包登录二维码">'
@@ -682,7 +848,7 @@ async function settings(initialTab = 'model') {
             // 图片已预留正方形空间。矮窗口同时露出二维码和下方的取消按钮。
             if (!paneModel.hidden) stopBtn.scrollIntoView({ block: 'end' })
           } else if (event.unpacking) setMetric('校验通过，正在安装到本机…', 'checking')
-          else if (event.percent != null) setMetric('正在下载豆包工作组件 · ' + event.percent + '%', 'checking')
+          else if (event.percent != null) setMetric('正在下载 ' + name + ' 组件 · ' + event.percent + '%', 'checking')
         })
         done = true
       } catch (e) {
@@ -701,7 +867,7 @@ async function settings(initialTab = 'model') {
         if (done && assistantArea.isConnected) {
           extras.hidden = true
           extras.innerHTML = ''
-          scan(true)
+          scan(action, target)
         } else if (assistantArea.isConnected && !paneModel.hidden) {
           extras.querySelector('button')?.focus()
         }
@@ -714,7 +880,7 @@ async function settings(initialTab = 'model') {
       renderModelChoices(info)
       extras.innerHTML = ''
       extras.hidden = true
-      const guide = assistantGuide(selected, info, provider, guidedModel)
+      const guide = assistantGuide(selected, info, provider, guidedModel, registry.local.find(x => x.id === 'buddy'))
       if (guide) return showGuide(guide)
       const f = readModelForm()
       const checked = checkedAt(f)
@@ -732,8 +898,10 @@ async function settings(initialTab = 'model') {
           selected.id === provider.provider && provider.verification === 'expired' ? '助手有变化，请重新试备课。' :
           current && provider.verification === 'failed' ? '上次检测未通过。' :
           current && provider.verification === 'skipped' ? '之前跳过了检测。' : ''
-        setMetric(intro + '用两张测试图和两页样书试讲，不会发送你的绘本。' +
-          (selected.id === 'ollama' ? '在这台电脑上完成。' : '可能需要几分钟，会使用助手额度。') + '通过后自动启用。')
+        const route = isWorkBuddy(selected) ? '将用 WorkBuddy 内置组件试讲，确认账号权限。' :
+          selected.id === 'buddy' ? (info.loggedIn ? '微信登录成功。' : '首次使用请先微信登录，已登录可直接试讲。') : ''
+        setMetric(intro + route + '用两张测试图和两页样书试讲，不会发送你的绘本。' +
+          (selected.id === 'ollama' ? '在这台电脑上完成。' : '会使用助手额度。') + '通过后自动启用。')
         if (selected.id === 'buddy' && !selected.bundledIn && info.loggedIn == null) {
           extras.hidden = false
           extras.innerHTML = '<button type="button" class="chip">微信登录</button>'
@@ -742,26 +910,29 @@ async function settings(initialTab = 'model') {
       }
     }
 
-    function recordDiscovery(entry, info) {
+    function recordDiscovery(entry, result, action) {
+      const info = discoveryWithLogin(entry, result, results.get(entry.id), action)
       results.set(entry.id, info)
       if (info.detected && Array.isArray(info.models)) {
         if (!info.models.includes(modelDrafts.get(entry.id))) modelDrafts.delete(entry.id)
         if (entry.checked) entry.checked = entry.checked.filter(record => info.models.includes(record.model))
       }
-      if (info.loggedIn === false || info.status === 'login_required') {
+      if (info.loggedIn === false || info.status === 'login_required' || info.status === 'no_image') {
         modelDrafts.delete(entry.id)
         entry.checked = []
         if (provider.provider === entry.id) {
-          provider = { ...provider, loginRequired: true, visionReady: false, ready: false }
+          provider = { ...provider, loginRequired: info.status !== 'no_image', visionReady: false, ready: false,
+            verification: info.status === 'no_image' ? 'failed' : provider.verification }
           refreshBadge()
         }
       }
     }
 
-    async function chooseAssistant(id, afterSetup = false) {
+    async function chooseAssistant(id, setupAction) {
       const n = ++generation
       const items = assistantChoices(registry, provider)
       selected = items.find(x => x.id === id) || items[0]
+      renderHelp(selected)
       guidedModel = ''
       picker.hidden = true
       extras.hidden = rail.hidden = saveBtn.hidden = probeBtn.hidden = true
@@ -776,11 +947,11 @@ async function settings(initialTab = 'model') {
         setMetric('正在检查 ' + assistantName(selected.id, selected.bundledIn) + '…', 'checking')
         const info = await discoverAssistant(selected.id)
         if (n !== generation || !assistantArea.isConnected) return
-        recordDiscovery(selected, info)
+        recordDiscovery(selected, info, setupAction)
         renderChoices()
       }
       describeAssistant()
-      if (afterSetup && !paneModel.hidden) {
+      if (setupAction && !paneModel.hidden) {
         const next = guidedModel ? modelSelect : extras.querySelector('button')
         next?.focus()
         next?.scrollIntoView({ block: 'nearest' })
@@ -868,6 +1039,7 @@ async function settings(initialTab = 'model') {
     async function chooseSource() {
       const id = $('#source').value
       const entry = registry[source].find((x) => x.id === id)
+      renderHelp(source === 'local' ? entry : null)
       const call = ++generation
       const same = id === provider.provider
       const manual = source === 'api' && id === 'custom'
@@ -928,6 +1100,13 @@ async function settings(initialTab = 'model') {
         if (!res.ok) throw Error(info.error)
         recordDiscovery(entry, info)
         $('#source').selectedOptions[0].textContent = toolLabel(entry)
+        if (info.status === 'no_image' || imageCheckFailed(info)) {
+          $('#modelChoice').innerHTML = '<option>' + (imageCheckFailed(info) ? '传图待检查' : '无法直接传图') + '</option>'
+          $('#skipVerify').closest('label').hidden = true
+          saveBtn.hidden = true
+          setMetric(info.message, 'bad')
+          return
+        }
         fillModels(
           entry,
           info.models,
@@ -969,6 +1148,7 @@ async function settings(initialTab = 'model') {
       if (groups) pickArea.insertAdjacentHTML('beforeend', localToolDetails(groups))
       saveBtn.hidden = !selected
       if (!selected) {
+        renderHelp(null)
         rail.hidden = probeBtn.hidden = true
         saveBtn.disabled = true
         setMetric('')
@@ -978,8 +1158,9 @@ async function settings(initialTab = 'model') {
       chooseSource()
     }
 
-    async function scan(afterSetup = false) {
-      const current = advanced ? $('#source')?.value : selected?.id
+    async function scan(setupAction, target) {
+      const current = target || (advanced ? $('#source')?.value : selected?.id)
+      help.hidden = true
       picker.hidden = true
       saveBtn.disabled = toggle.disabled = true
       probeBtn.hidden = rail.hidden = extras.hidden = saveBtn.hidden = true
@@ -1002,7 +1183,7 @@ async function settings(initialTab = 'model') {
         results.clear()
         toggle.disabled = false
         if (advanced) drawSource(current)
-        else chooseAssistant(current, afterSetup)
+        else chooseAssistant(current, setupAction)
       } catch {
         if (generation === n && pickArea.isConnected) {
           area.innerHTML = ''
@@ -1044,7 +1225,7 @@ async function settings(initialTab = 'model') {
       if (testing) drawChecks()
       saveBtn.textContent = testing ? '正在检测…' : '正在启用…'
       setMetric(testing ? '正在连接备课助手…' : '正在保存助手设置…', 'checking')
-      let failure = '', stopped = false, retryModel = false, noImageInput = false
+      let failure = '', stopped = false, retryModel = false, noImageInput = false, sample
       try {
         const response = await fetch('/api/provider', {
           method: 'POST',
@@ -1056,6 +1237,7 @@ async function settings(initialTab = 'model') {
         const result = await readModelStream(response, event => {
           if (!event.check || !pickArea.isConnected || control.signal.aborted) return
           const { stage, status, detail } = event.check
+          if (stage === 'lesson' && status === 'passed') sample = event.check.sample
           states[stage] = status
           drawChecks(states)
           if (detail) setMetric(advanced ? detail : ({
@@ -1065,6 +1247,7 @@ async function settings(initialTab = 'model') {
         })
         if (!pickArea.isConnected) return
         provider = result
+        if (sample && result.ready) samples.set(result.checkedAt, sample)
         refreshBadge()
         modelDrafts.set(f.provider, f.model)
         updateChecked(f, result.checkedAt)
@@ -1090,8 +1273,12 @@ async function settings(initialTab = 'model') {
           retryModel = e.stage === 'vision' || e.stage === 'lesson' || /无法使用所选模型|没有选中指定模型/.test(reason)
           failure = advanced ? (failed >= 0 ? stageNames()[failed] + '未通过。' : '') + reason :
             assistantProblem(e.stage, reason)
-          if (!advanced && e.stage === 'account' && /登录|授权/.test(failure))
-            recordDiscovery(selected, { status: 'login_required' })
+          if (source === 'local' && e.stage === 'account' && /未通过授权|未登录|登录已过期|需要登录|未获授权/.test(reason)) {
+            const entry = registry.local.find(item => item.id === f.provider)
+            if (entry) recordDiscovery(entry, { status: 'login_required', loggedIn: false })
+          }
+          if (!advanced && f.provider === 'doubao' && reason.includes('安全存储'))
+            recordDiscovery(selected, { status: 'storage_error' })
           if (!advanced && e.stage === 'tool' && reason.includes('记录已失效')) selected.checked = []
         }
         await refreshProvider()
@@ -1104,7 +1291,8 @@ async function settings(initialTab = 'model') {
           if (!advanced) renderChoices()
           describeSelection()
           if (failure) {
-            const guide = !advanced && assistantGuide(selected, results.get(f.provider), provider, guidedModel)
+            const guide = !advanced && assistantGuide(selected, results.get(f.provider) || {}, provider, guidedModel,
+              registry.local.find(x => x.id === 'buddy'))
             if (guide) showGuide(guide)
             else if (!advanced && noImageInput) {
               showGuide({ text: failure + ' 本次未切换助手。', action: 'alternative' })
@@ -1444,7 +1632,8 @@ function adjust(action = '') {
       '<label class="tick"><input type="checkbox" name="talk" ' +
       (action === 'ask' ? 'checked' : '') +
       '><span>在讲稿里加入互动</span></label>' +
-      scopeHint(),
+      scopeHint() +
+      btn('clientPage', icon('Copy', 16) + '用客户端讲本页', 'modeSwitch'),
     canPrepare() ? '生成改写预览' : '选择备课助手',
   )
 }
@@ -1457,7 +1646,7 @@ function sourceFor(b, i) {
 }
 
 // 发送前按用户确定的方向重绘并缩小书页，保留用于本机阅读的原图。
-async function imageForModel(b, i) {
+async function pageCanvas(b, i) {
   const image = new Image()
   image.src = sourceFor(b, i)
   await image.decode()
@@ -1474,9 +1663,154 @@ async function imageForModel(b, i) {
   ctx.translate(canvas.width / 2, canvas.height / 2)
   ctx.rotate((turn * Math.PI) / 180)
   ctx.drawImage(image, -w / 2, -h / 2, w, h)
+  return canvas
+}
+
+async function imageForModel(b, i) {
+  const canvas = await pageCanvas(b, i)
   const result = canvas.toDataURL('image/jpeg', 0.86)
   canvas.width = canvas.height = 1
   return result
+}
+
+let clientDraft = null
+
+async function requestClientPage(action, item, options) {
+  const r = await fetch('/api/assistant/page', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, number: item.index + 1, total: item.target.pages.length, teachLang: item.teachLang, ...options }),
+  })
+  const result = await r.json()
+  if (!r.ok) throw Object.assign(Error(result.error || '请检查讲稿内容。'), { repair: result.repair })
+  return result
+}
+
+function sameClientPage(item) {
+  return item && item === clientDraft && panel === 'clientPage' && item.shelfId === shelfId &&
+    book === item.target && books.includes(book) && item.revision === book.revision &&
+    idx === item.index && pageKey() === item.key && item.turn === book.pages[idx].turn &&
+    item.before === JSON.stringify(edit()) && !switchingShelf && !job && !preview && !unsaved.has(book.id)
+}
+
+function endClientPage() {
+  if (clientDraft?.url) URL.revokeObjectURL(clientDraft.url)
+  clientDraft = null
+}
+
+async function openClientPage() {
+  if (!provider.isLocal || view !== 'work' || !book || testController || switchingShelf || clientDraft) return
+  if (job || preview || unsaved.has(book.id)) return notice('请先完成当前备课或保存讲稿。')
+  const draft = panel === 'adjust' ? Object.fromEntries(new FormData($('#dialogform'))) : {}
+  const item = {
+    target: book, index: idx, key: pageKey(), turn: book.pages[idx].turn, before: JSON.stringify(edit()),
+    revision: book.revision, shelfId, restore: capturePrep(),
+    level: Number(draft.level ?? page().lvl), teachLang: draft.teachLang || page().teachLang || 'en',
+  }
+  if (modal.open) closeModal(true)
+  clientDraft = item
+  popup('clientPage', '用客户端讲第 ' + (idx + 1) + ' 页',
+    '<div class="clientPage"><img alt="当前书页" id="clientPicture" hidden><div><h3>' +
+      esc(book.name) + '</h3><p class="sub">' + esc(['启蒙', '基础', '进阶'][item.level]) + ' · ' +
+      esc(({ en: '英文口语', bilingual: '中英双语', zh: '中文共读' })[item.teachLang]) + '</p>' +
+      '<a class="officialLink" id="clientDownload" hidden>保存书页图片</a></div></div>' +
+    '<div class="clientStep"><h3>1　把书页和要求发给助手</h3>' +
+      '<p class="sub">打开 WorkBuddy、豆包工作或其他能看图的客户端。先复制书页并粘贴，再把讲读要求粘贴到同一条消息里，确认后发送。</p>' +
+      '<details class="assistantDetails"><summary>还没有客户端？</summary>' +
+      '<p>任选一个，从官网下载安装，登录后新建对话。已有新版豆包电脑版也可以直接使用。</p>' +
+      clientLink('workbuddy') + clientLink('doubao') + '</details>' +
+      '<div class="row"><button type="button" class="chip" id="copyPage" disabled>复制书页</button>' +
+      '<button type="button" class="chip" id="copyPrompt" disabled>复制讲读要求</button></div>' +
+      '<details class="assistantDetails"><summary>查看讲读要求</summary><textarea id="clientPrompt" readonly rows="5"></textarea></details></div>' +
+    label('2　粘贴助手回复', '<textarea name="reply" required rows="4" maxlength="60000" spellcheck="false" placeholder="把助手返回的完整代码块粘贴到这里"></textarea>') +
+    '<p class="sub" role="status" id="clientNotice">正在准备书页…</p>' +
+    '<div class="clientStep" id="clientFix" hidden><div class="row">' +
+      '<button type="button" class="chip" id="copyRepair">复制补充要求</button><span class="sub">发回原对话，再粘贴新的完整回复。</span></div>' +
+      '<details class="assistantDetails"><summary>查看补充要求</summary><textarea id="clientRepair" readonly rows="4"></textarea></details></div>', '预览讲稿')
+  const status = $('#clientNotice')
+  const submit = $('#dialogform button[type="submit"]')
+  const fix = $('#clientFix')
+  const copyText = (field, message) => async () => {
+    try {
+      await navigator.clipboard.writeText(field.value)
+      status.textContent = message
+    } catch {
+      field.closest('details').open = true
+      field.select()
+      status.textContent = '已选中要求，请手动复制。'
+    }
+  }
+  $('#copyRepair').onclick = copyText($('#clientRepair'), '补充要求已复制，请发回刚才的对话。')
+  submit.disabled = true
+  $('#dialogform [name=reply]').oninput = () => {
+    if (status.className !== 'clientError') return
+    fix.hidden = true
+    status.className = 'sub'
+    status.textContent = '预览后可以选择是否使用新讲稿。'
+  }
+  try {
+    const [image, { prompt }] = await Promise.all([
+      pageCanvas(book, idx).then(canvas => new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+          canvas.width = canvas.height = 1
+          blob ? resolve(blob) : reject(Error('未能准备书页图片。'))
+        }, 'image/png')
+      })),
+      requestClientPage('prompt', item, { level: item.level, talk: !!draft.talk, preference: draft.preference }),
+    ])
+    if (!sameClientPage(item)) {
+      status.textContent = '书页或讲稿已变化，请重新打开本页。'
+      return
+    }
+    item.url = URL.createObjectURL(image)
+    const link = $('#clientDownload'), picture = $('#clientPicture')
+    picture.src = link.href = item.url
+    link.download = '绘本第' + (item.index + 1) + '页.png'
+    picture.hidden = link.hidden = false
+    const field = $('#clientPrompt'), copyPage = $('#copyPage'), copyPrompt = $('#copyPrompt')
+    field.value = prompt
+    copyPage.disabled = copyPrompt.disabled = submit.disabled = false
+    status.textContent = '由你在客户端发送。绘本搭子只在本机检查回复，不会自动替换原稿。'
+    copyPage.onclick = async () => {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])
+        status.textContent = '书页已复制。先粘贴到客户端，再回来复制讲读要求。'
+      } catch {
+        status.textContent = '这台电脑无法直接复制图片。请点「保存书页图片」，再把图片添加到客户端。'
+      }
+    }
+    copyPrompt.onclick = copyText(field, '讲读要求已复制。请和书页一起发送，收到回复后粘贴到这里。')
+  } catch {
+    status.textContent = '无法准备书页或讲读要求，请检查本机服务和原图后重试。'
+  }
+}
+
+async function previewClientPage(reply) {
+  const item = clientDraft
+  const stale = () => notice('书页或原稿已有变化，请重新打开本页。未应用修改。')
+  if (!sameClientPage(item)) return stale()
+  const input = $('#dialogform [name=reply]'), submit = $('#dialogform button[type="submit"]')
+  if (submit.disabled) return
+  submit.disabled = true
+  try {
+    const { page } = await requestClientPage('preview', item, { reply })
+    if (clientDraft !== item || input.value !== reply) return
+    if (!sameClientPage(item)) return stale()
+    closeModal(true)
+    preview = { target: item.target, key: item.key, revision: item.revision, shelfId: item.shelfId,
+      data: { ...page, teachLang: item.teachLang }, level: item.level }
+    showPreview()
+  } catch (e) {
+    if (clientDraft !== item || input.value !== reply) return
+    const status = $('#clientNotice')
+    status.textContent = e instanceof TypeError ? '无法连接本机服务。请保留回复，稍后再试。' : e.message
+    status.className = 'clientError'
+    $('#clientRepair').value = e.repair || ''
+    $('#clientFix').hidden = !e.repair
+    const target = e.repair ? $('#clientFix') : status
+    target.scrollIntoView({ block: 'nearest' })
+  } finally {
+    if (item === clientDraft) submit.disabled = false
+  }
 }
 
 async function generate(payload, signal, { onProgress, onBatch }) {

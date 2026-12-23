@@ -5,9 +5,10 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto
 import { fileURLToPath } from 'node:url'
 import { networkInterfaces, platform } from 'node:os'
 import { spawn } from 'node:child_process'
-import { prepare } from './lessons.mjs'
+import { clientPage, prepare } from './lessons.mjs'
 import { configuration, modelRequest } from './providers.mjs'
 import { tools, apis, catalog, candidates, ServiceError, executable } from './catalog.mjs'
+import { checkDoubaoImages } from './local-cli.mjs'
 import { workBuddyBundleFor } from './runtimes.mjs'
 import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp as identifyRuntime,
   runReadiness, completeEnglishLesson, matchesLesson } from './readiness.mjs'
@@ -18,7 +19,7 @@ import { pageId, sampleImages } from './public/state.mjs'
 import { synthesizeSpeech } from './tts.mjs'
 import { createSpeechService } from './speech/service.mjs'
 import { qrSvg } from './qr.mjs'
-import { setupAssistant } from './assistant-setup.mjs'
+import { canSetup, setupAssistant } from './assistant-setup.mjs'
 
 function errorText(e, path) {
   if (e instanceof ServiceError || e instanceof ShelfError) return e.message
@@ -274,6 +275,15 @@ export function studio({
     return { ...status, ready: !!check, checkedAt: check?.checkedAt || null, lanEnabled: !!lanServer }
   }
 
+  // 同时打开两个窗口或快速切换卡片时，共用正在进行的查询。查询完成不缓存登录状态。
+  const pendingModels = new Map()
+  function findModels(id) {
+    if (!pendingModels.has(id)) {
+      pendingModels.set(id, candidates(id, checkDoubaoImages).finally(() => pendingModels.delete(id)))
+    }
+    return pendingModels.get(id)
+  }
+
   async function checkedCatalog() {
     const list = await catalog()
     await Promise.all(list.local.map(async item => {
@@ -335,11 +345,11 @@ export function studio({
   }
 
   async function runVerification(candidate, signal, report) {
-    let check = null
+    let check = null, sample
     try {
       if (report) {
         const stamp = await runtimeStamp(candidate)
-        await runReadiness({ candidate, signal, invoke, verify, shelf, tool: checkTool, account: checkAccount, report })
+        sample = await runReadiness({ candidate, signal, invoke, verify, shelf, tool: checkTool, account: checkAccount, report })
         if (!stamp || stamp !== await runtimeStamp(candidate))
           throw new ServiceError('本机工具在检测期间发生了变化，请重新检测。', 'tool')
         check = { provider: candidate.provider, model: candidate.model, stamp, checkedAt: Date.now() }
@@ -352,7 +362,7 @@ export function studio({
       throw e
     }
     await rememberChoice(candidate, 'verified', check)
-    if (check) report({ stage: 'lesson', status: 'passed' })
+    if (check) report({ stage: 'lesson', status: 'passed', sample })
   }
 
   // 旧版只验过图的模型，正式完成整本英文备课且同一份讲稿确实落盘时也可升级。
@@ -573,7 +583,7 @@ export function studio({
           if (!isLocal) return send(403, { error: '仅限在电脑端检测本机工具。' })
           const id = path.slice('/api/models/'.length)
           if (!Object.hasOwn(tools, id)) return send(404, {})
-          return send(200, await candidates(id))
+          return send(200, await findModels(id))
         }
         if (path === '/api/shelf/changes') return send(200, { ...shelf.status(), speechRevision: speech.revision })
         if (path === '/api/shelf/snapshot') {
@@ -714,6 +724,10 @@ export function studio({
         return send(403, { error: '此操作仅支持在电脑端执行，手机/Pad 端专注陪读与记录。' })
       }
 
+      if (path === '/api/assistant/page') {
+        return send(200, clientPage(await jsonBody(req, 256 * 1024)))
+      }
+
       if (path === '/api/shelf/reveal') {
         const dir = await shelf.ensureShelf()
         openFolderInOS(dir)
@@ -764,9 +778,7 @@ export function studio({
       try {
         if (path === '/api/assistant/setup') {
           const data = await jsonBody(req, 512)
-          const allowed = (data.provider === 'doubao' && ['install', 'login'].includes(data.action)) ||
-            (data.provider === 'buddy' && data.action === 'login')
-          if (!allowed || data.confirm !== true || Object.keys(data).length !== 3)
+          if (!canSetup(data?.provider, data?.action) || data.confirm !== true || Object.keys(data).length !== 3)
             throw new ServiceError('请选择并确认要执行的操作。')
           res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
           await setupAssistant(data.provider, data.action, ctrl.signal, emit)
@@ -862,6 +874,7 @@ export function studio({
     } catch (e) {
       if (res.destroyed) return
       const event = { error: errorText(e, path) }
+      if (path === '/api/assistant/page' && e instanceof ServiceError && e.repair) event.repair = e.repair
       if (e.stage) event.stage = e.stage
       if (res.headersSent) {
         emit(event)
