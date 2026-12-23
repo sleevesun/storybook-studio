@@ -39,7 +39,7 @@ async function companionPort(port) {
   const status = await read('/api/status')
   if (status.app !== 'storybook-studio' || status.isLocal !== true) throw Error('找不到本机绘本工作台。')
   const lan = await read('/api/lan')
-  if (!lan.enabled) throw Error('请先在电脑端点击二维码，开启「手机 / Pad 局域网陪读」。')
+  if (!lan.enabled) throw Error('请先在电脑端点击二维码图标，选择「开启手机陪读」。')
   if (!Number.isInteger(lan.port) || lan.port < 1 || lan.port > 65535 || lan.port === port) {
     throw Error('陪读端口无效，请重新开启陪读。')
   }

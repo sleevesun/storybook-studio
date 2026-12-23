@@ -71,7 +71,7 @@ export const ttsProviders = {
     managed: true,
     models: ['edge-tts-7.4.2'],
     voices: edgeVoices,
-    note: '通过第三方 edge-tts 连接微软，免密钥。朗读文字会发给微软，需要联网。',
+    note: '通过第三方组件连接微软，无需单独登录。朗读文字会发给微软，需要联网。',
   },
   mimo: {
     id: 'mimo',

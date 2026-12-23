@@ -1,21 +1,41 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h:h}"
-runtime=node-v24.24.0-darwin-arm64
+version=24.24.0
+machine=$(/usr/bin/uname -m)
+case "$machine" in
+  arm64)
+    node_arch=arm64
+    sha=a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+    ;;
+  x86_64)
+    node_arch=x64
+    sha=584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272
+    ;;
+  *) echo "无法为这台 Mac 构建应用。" >&2; exit 1 ;;
+esac
+runtime="node-v$version-darwin-$node_arch"
 cache="${STUDIO_CACHE:-${TMPDIR:-/tmp}/huibendazi-build}"
 mkdir -p "$cache" dist
 archive="$cache/$runtime.tar.gz"
 existing_node="dist/绘本搭子.app/Contents/MacOS/node"
 existing_license="dist/绘本搭子.app/Contents/Resources/Node-LICENSE"
 
-if [[ -x "$existing_node" && -f "$existing_license" ]]; then
+if [[ -x "$existing_node" && -f "$existing_license" ]] &&
+    /usr/bin/lipo "$existing_node" -verify_arch "$machine" &&
+    codesign --verify "$existing_node" &&
+    [[ "$("$existing_node" --version)" == "v$version" ]]; then
   node_bin="$existing_node"
   node_license="$existing_license"
 else
-  if [[ ! -f "$archive" ]]; then
-    curl --fail --silent --show-error --location "https://nodejs.org/dist/v24.24.0/$runtime.tar.gz" -o "$archive"
+  if [[ ! -f "$archive" ]] || ! echo "$sha  $archive" | shasum -a 256 -c -; then
+    partial=$(mktemp "$cache/runtime.XXXXXXXX")
+    trap 'rm -f "$partial"' EXIT
+    curl --fail --silent --show-error --location "https://nodejs.org/dist/v$version/$runtime.tar.gz" -o "$partial"
+    echo "$sha  $partial" | shasum -a 256 -c -
+    mv "$partial" "$archive"
+    trap - EXIT
   fi
-  echo "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14  $archive" | shasum -a 256 -c -
   tar -xzf "$archive" -C "$cache" "$runtime/bin/node" "$runtime/LICENSE"
   node_bin="$cache/$runtime/bin/node"
   node_license="$cache/$runtime/LICENSE"
@@ -40,11 +60,16 @@ mkdir -p "$mac" "$res" "$stage/Reading.iconset"
 cp desktop/Info.plist "$app/Contents/"
 cp "$node_bin" "$mac/node"
 cp "$node_license" "$res/Node-LICENSE"
-cp ./*.mjs "$res/"
-cp -R public "$res/"
-mkdir "$res/speech"
-cp speech/*.{mjs,py,json} "$res/speech/"
-swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 desktop/main.swift desktop/SpeechPractice.swift -o "$mac/Reader"
+# 两个桌面端只复制清单中的应用文件，排除本地调试数据和临时脚本。
+while IFS= read -r file || [[ -n "$file" ]]; do
+  file=${file%$'\r'}
+  [[ -n "$file" ]] || continue
+  mkdir -p "$res/${file:h}"
+  cp "$file" "$res/$file"
+done < desktop/resources.txt
+swiftc -O -swift-version 5 -target "$machine-apple-macosx14.0" desktop/main.swift desktop/SpeechPractice.swift -o "$mac/Reader"
+/usr/bin/lipo "$mac/Reader" -verify_arch "$machine"
+/usr/bin/lipo "$mac/node" -verify_arch "$machine"
 swift desktop/icon.swift "$stage/icon.png"
 for n in 16 32 128 256 512; do
   for m in 1 2; do

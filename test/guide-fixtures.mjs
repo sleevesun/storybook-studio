@@ -21,5 +21,5 @@ export const sampleLesson = () => ({
 })
 
 export const stubRuntime = {
-  checkTool: async () => {}, checkAccount: async () => {}, runtimeStamp: async () => 'test1',
+  checkTool: async () => {}, checkAccount: async () => {}, runtimeStamp: async () => 'test1', findExecutable: async () => null,
 }

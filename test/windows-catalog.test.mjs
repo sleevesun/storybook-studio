@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { once } from 'node:events'
@@ -25,7 +25,7 @@ test('Windows 本机工具区分桌面程序、可调用的 CLI 和缺失项，�
         if (value == null) delete process.env[key]
         else process.env[key] = value
       }
-      await rm(dir, { recursive: true, force: true })
+      await rm(dir, { recursive: true, force: true, maxRetries: 5 })
     })
     Object.assign(process.env, env)
     async function file(path, text = '') {
@@ -39,7 +39,7 @@ test('Windows 本机工具区分桌面程序、可调用的 CLI 和缺失项，�
     await file(join(x86, 'WorkBuddyAI', 'WorkBuddyAI.exe'))
     await mkdir(join(bin, 'kimi.exe')) // 目录不能充当可执行文件
     const { executable, candidates } = await import('../catalog.mjs')
-    const { checkTool, runtimeStamp } = await import('../readiness.mjs')
+    const { checkTool, checkAccount, runtimeStamp } = await import('../readiness.mjs')
     const { localModel } = await import('../local-cli.mjs')
     const { studio } = await import('../server.mjs')
     const server = studio({ initial: { provider: 'codex', model: 'current' } })
@@ -58,7 +58,7 @@ test('Windows 本机工具区分桌面程序、可调用的 CLI 和缺失项，�
     assert.deepEqual(desktop.buddy.desktopNames, ['WorkBuddy', 'WorkBuddy AI'])
     assert.deepEqual(desktop.doubao.desktopNames, ['豆包工作'])
     assert.deepEqual(desktop.qoder.desktopNames, ['Qoder'])
-    for (const id of ['buddy', 'doubao', 'qoder']) {
+    for (const id of ['buddy', 'workbuddy', 'doubao', 'qoder']) {
       assert.equal(desktop[id].availability, 'desktop-only', id)
       assert.equal(desktop[id].installed, false)
       assert.equal(await executable(id), null)
@@ -98,6 +98,8 @@ test('Windows 本机工具区分桌面程序、可调用的 CLI 和缺失项，�
     const ready = await scan()
     assert.equal(ready.buddy.availability, 'cli')
     assert.equal(ready.buddy.bundledIn, 'WorkBuddy')
+    assert.equal(ready.workbuddy.bundledIn, 'WorkBuddy')
+    assert.deepEqual((await candidates('workbuddy')).models, ['demo-vision'])
     assert.equal(ready.buddy.checked, undefined)
     assert.deepEqual((await candidates('buddy')).models, ['demo-vision'])
     const signal = AbortSignal.timeout(10000)
@@ -117,12 +119,55 @@ test('Windows 本机工具区分桌面程序、可调用的 CLI 和缺失项，�
     assert.equal((await scan()).buddy.bundledIn, 'WorkBuddy AI')
     await file(join(bin, 'codebuddy.cmd'), '@echo off\r\nif defined CODEBUDDY_FORCE_LITE_WB_BUNDLE exit /b 1\r\necho Currently supported: (standalone)\r\n')
     await file(join(bin, 'qodercli.exe'))
-    await file(join(bin, 'doubao.cmd'))
+    await file(join(bin, 'doubao.cmd'), '@echo off\r\n"' + process.execPath + '" "%~dp0doubao.cjs" %*\r\n')
+    // 主进程退出后，Windows 上的辅助进程仍会短暂占用工作目录。
+    await file(join(bin, 'doubao.cjs'), [
+      "const { spawn } = require('node:child_process')",
+      "if (process.argv.slice(2).join(' ') !== 'model list --json') process.exit(2)",
+      "spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 280)'], { stdio: 'ignore', windowsHide: true }).unref()",
+      "console.log(JSON.stringify({error:'login_required'}))",
+      "process.exitCode = 4",
+    ].join('\n'))
     const installed = await scan()
+    assert.equal(installed.doubao.loginQrFolders, true)
     for (const id of ['buddy', 'doubao', 'qoder']) assert.equal(installed[id].availability, 'cli')
     assert.equal(await executable('buddy'), join(bin, 'codebuddy.cmd'))
+    assert.equal(await executable('workbuddy'), join(alternate, 'bin', 'codebuddy'))
+    assert.equal(installed.workbuddy.bundledIn, 'WorkBuddy AI')
     assert.deepEqual((await candidates('buddy')).models, ['standalone'])
     assert.ok(!installed.buddy.bundledIn)
+    const needsLogin = await candidates('doubao')
+    assert.equal(needsLogin.status, 'login_required')
+    assert.equal(needsLogin.loggedIn, false)
+    assert.ok(!(await readdir(dir)).some(name => name.startsWith('reading-models-')))
+
+    // 列出型号后授权也可能过期。先核验备课组件本身，避免误报为不能识图。
+    const choice = { provider: 'doubao', model: 'demo-vision' }
+    await file(join(bin, 'doubao.cjs'), [
+      "if (process.argv.slice(2).join(' ') !== 'auth status --verify') process.exit(1)",
+      "console.error(JSON.stringify({error:'login_required'}))",
+      "process.exitCode = 4",
+    ].join('\n'))
+    await assert.rejects(checkAccount(choice, AbortSignal.timeout(5000)), { stage: 'account', message: /扫码/ })
+    await file(join(bin, 'doubao.cjs'), [
+      "const args=process.argv.slice(2).join(' ')",
+      "if (args === 'auth status --verify') { console.log('已登录');process.exit(0) }",
+      "if (args !== 'acp serve --model demo-vision --permission-mode plan') process.exit(2)",
+      "const input=require('node:readline').createInterface({input:process.stdin})",
+      "input.on('line', line=>{",
+      " const req=JSON.parse(line)",
+      " if(req.method!=='initialize'||req.params.clientCapabilities.terminal) process.exit(3)",
+      " console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{agentCapabilities:{promptCapabilities:{}}}}))",
+      "})",
+    ].join('\n'))
+    await checkAccount(choice, AbortSignal.timeout(5000))
+    await assert.rejects(localModel({ images: [Buffer.from('sample')], prompt: '示例', schema: {},
+      signal: AbortSignal.timeout(5000) }, choice), { stage: 'vision', message: /未提供直接图片输入/ })
     await rm(join(bin, 'qodercli.exe'))
     assert.equal((await scan()).qoder.availability, 'desktop-only')
+    await rm(join(bin, 'doubao.cmd'))
+    const native = join(local, 'doubao_cli', 'app', 'current', 'doubao.exe')
+    await file(native)
+    assert.equal(await executable('doubao'), native)
+    assert.equal((await scan()).doubao.downloadSize, undefined)
   })

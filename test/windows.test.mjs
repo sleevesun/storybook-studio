@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -10,6 +10,42 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const windows = { skip: process.platform !== 'win32' }
+
+test('托盘管理的工作台可重复打开，退出时只关闭自己启动的服务和陪读端口', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-免安装 测试-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const host = createServer()
+  await once(host.listen(0, '127.0.0.1'), 'listening')
+  const port = host.address().port
+  await new Promise(done => host.close(done))
+  const url = 'http://127.0.0.1:' + port
+  const launcher = fileURLToPath(new URL('../desktop/windows.mjs', import.meta.url))
+  const options = {
+    cwd: dir, windowsHide: true, timeout: 15000,
+    env: { ...process.env, PORT: String(port), LAN_PORT: '0', STUDIO_LAN: '1', STUDIO_NO_BROWSER: '1',
+      STUDIO_SHELF_DIR: join(dir, '书库'), STUDIO_CONFIG_DIR: dir, STUDIO_CHOICE: '', STUDIO_LEGACY_CHOICE: '' },
+  }
+  const child = spawn(process.execPath, [launcher, '--tray'], options)
+  const closed = once(child, 'close')
+  try {
+    assert.equal(String((await once(child.stdout, 'data'))[0]).trim(), 'ready')
+    const get = path => fetch(url + '/api/' + path).then(r => r.json())
+    assert.equal((await get('status')).provider, '')
+    const lan = await get('lan')
+    assert.ok(lan.enabled && lan.port && lan.port !== port)
+    const second = await promisify(execFile)(process.execPath, [launcher, '--tray'], options)
+    assert.equal(second.stdout.trim(), 'reused')
+    assert.equal((await get('lan')).port, lan.port)
+    assert.equal((await get('status')).isLocal, true)
+    child.stdin.end()
+    assert.equal((await closed)[0], 0)
+    await assert.rejects(fetch(url + '/api/status'))
+    await assert.rejects(fetch('http://127.0.0.1:' + lan.port + '/'))
+  } finally {
+    child.stdin.end()
+    await closed
+  }
+})
 
 test('Windows 启动器只复用本机绘本服务，端口无效或被其他程序占用时及时退出', windows, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'studio-launch-'))

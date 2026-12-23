@@ -9,12 +9,16 @@
 .voiceEditor .sub, .voiceOverview small,.narrationTop small { margin:0; line-height:1.6; font-size:13px; color:var(--muted) }
 #voiceNote { margin-top:-8px }
 .voiceAppearance { padding-top:16px; border-top:1px solid var(--line) }
+.voiceAdvanced { min-width:0; border-block:1px solid var(--line) }
+.voiceAdvanced summary { font-size:14px; font-weight:550; padding-block:10px; color:var(--dim) }
+.voiceAdvanced > div { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:12px; padding-bottom:14px }
 .voiceModes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px }
 .voiceModes button { background:var(--bg); color:var(--dim); font-size:14px; padding:8px 2px; border:1px solid transparent; border-radius:10px }
 .voiceModes button[aria-pressed=true] { color:var(--strong); background:var(--soft); border-color:color-mix(in srgb,var(--accent) 40%,transparent); font-weight:600 }
 .voiceFooter,.narrationTop,.narrationPages { display:flex; align-items:center; gap:10px; min-width:0 }
 .voiceFooter .primary,.narrationTop button,.voiceOverview .row span { margin-left:auto }
 .voiceFooter .chip { min-height:40px; padding:0 12px }
+.devicePreview .chip { min-height:44px; flex:1 }
 .voiceFooter .playing,.unitVoice:hover,.unitVoice.playing,.audioSentence .playing { color:var(--strong); background:var(--soft) }
 .voiceEditor button:disabled,.narration button:disabled { opacity:.55; cursor:default }
 .narrationTop > div { min-width:0 }

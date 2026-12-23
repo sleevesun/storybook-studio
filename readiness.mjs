@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual, promisify } from 'node:util'
-import { apis, claudeScope, cliCommand, executable, ServiceError, tools } from './catalog.mjs'
+import { apis, claudeScope, cliCommand, doubaoAuthIssue, executable, removeToolTemp, ServiceError, tools } from './catalog.mjs'
 import { workBuddyBundleFor } from './runtimes.mjs'
 import { serviceFailure } from './model-errors.mjs'
 import { prepare } from './lessons.mjs'
@@ -45,12 +45,15 @@ async function inspect(id, args, signal, stage) {
     if (stage === 'account' && id === 'claude') {
       try { if (JSON.parse(e.stdout).loggedIn === false) return e.stdout } catch {}
     }
-    const problem = serviceFailure(id, [e.stderr, e.stdout].join('\n'))
+    const output = [e.stderr, e.stdout].join('\n')
+    // 旧组件没有独立的授权查询，仍交由后续的模型请求确认。
+    if (stage === 'account' && id === 'doubao' && /unknown (option|flag|command)|无法识别参数|不支持此命令/i.test(output)) return ''
+    const problem = serviceFailure(id, output)
     if (problem) throw problem
     if (e.killed) throw new ServiceError(tools[id].name + ' 检测超时，请确认工具能正常启动。', stage)
     throw new ServiceError(tools[id].name + (stage === 'tool' ? ' 无法启动，请更新或重新安装。' : ' 无法确认登录状态，请在工具中检查授权。'), stage)
   } finally {
-    await rm(cwd, { recursive: true, force: true })
+    await removeToolTemp(cwd)
   }
 }
 
@@ -62,6 +65,11 @@ export async function checkTool(c, signal) {
 
 export async function checkAccount(c, signal) {
   if (c.provider === 'codex') await inspect('codex', ['login', 'status'], signal, 'account')
+  if (c.provider === 'doubao') {
+    const state = await inspect('doubao', ['auth', 'status', '--verify'], signal, 'account')
+    const problem = doubaoAuthIssue(state)
+    if (problem) throw new ServiceError(problem.message, 'account')
+  }
   if (c.provider === 'claude') {
     const raw = await inspect('claude', [...claudeScope, 'auth', 'status', '--json'], signal, 'account')
     let loggedIn

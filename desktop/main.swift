@@ -245,6 +245,12 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         decidePolicyFor nav: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if nav.navigationType == .linkActivated, let url = nav.request.url,
+           url.absoluteString == "https://www.workbuddy.cn/" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
         guard let url = nav.request.url,
               url.host == bridge.origin.host,
               url.port == bridge.origin.port,
@@ -309,7 +315,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             var quit = true
             if !warning.isEmpty {
                 let alert = NSAlert()
-                alert.messageText = "仍有内容未保存"
+                alert.messageText = "确定退出绘本搭子吗？"
                 alert.informativeText = warning
                 alert.addButton(withTitle: "返回工作台")
                 alert.addButton(withTitle: "仍然退出")
@@ -347,7 +353,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         let app = menu("绘本搭子")
         app.addItem(withTitle: "关于绘本搭子", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(withTitle: "设置…", action: #selector(preferences), keyEquivalent: ",").target = self
-        app.addItem(withTitle: "手机 / Pad 局域网陪读…", action: #selector(openLan), keyEquivalent: "l").target = self
+        app.addItem(withTitle: "手机和平板陪读…", action: #selector(openLan), keyEquivalent: "l").target = self
         app.addItem(withTitle: "在访达中打开书库", action: #selector(reveal), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "隐藏绘本搭子", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

@@ -5,9 +5,13 @@ import { homedir, platform, tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { runtimeDefinitions, runtimeById, workBuddyBundleFor, workBuddyBundles } from './runtimes.mjs'
+import { doubao } from './doubao.mjs'
 
 const execute = promisify(execFile)
 const isWin = platform() === 'win32'
+
+// Windows 上工具的后台进程可能晚几百毫秒才释放工作目录，不能让短暂占用掩盖真实的检测或登录结果。
+export const removeToolTemp = dir => rm(dir, { recursive: true, force: true, maxRetries: 5 })
 
 export class ServiceError extends Error {
   constructor(message, stage) {
@@ -185,7 +189,7 @@ async function probeBundle(entry) {
       '--tools', '--strict-mcp-config', '--setting-sources', '--no-session-persistence']
     return required.every(flag => stdout.includes(flag)) ? { models: buddyModels(stdout) } : null
   } finally {
-    await rm(cwd, { recursive: true, force: true })
+    await removeToolTemp(cwd)
   }
 }
 
@@ -194,7 +198,7 @@ const bundleChecks = new Map()
 async function checkBundle({ app, entry, module }) {
   try {
     const files = await Promise.all([app.path, entry, module].map(path => stat(path)))
-    if (!files.every(file => file.isFile())) return null
+    if (!(isWin ? files[0].isFile() : files[0].isDirectory()) || !files.slice(1).every(file => file.isFile())) return null
     const stamp = files.map(file => file.size + '-' + file.mtimeMs).join('|')
     const last = bundleChecks.get(entry)
     if (last?.stamp === stamp) return last.result
@@ -232,7 +236,7 @@ export async function executable(id) {
       return path
     } catch {}
   }
-  if (id === 'buddy') {
+  if (runtime.modelDiscovery === 'buddy') {
     for (const bundle of workBuddyBundles) {
       if (await checkBundle(bundle)) return bundle.entry
     }
@@ -264,6 +268,9 @@ export async function catalog() {
         installed: s.transport === 'desktop-bridge' ? !!apps.length : !!exe,
         availability: exe ? 'cli' : apps.length ? 'desktop-only' : 'missing',
         desktopNames: apps, commands: s.bins, cliName: s.cliName, bundledIn: bundle?.app.name,
+        downloadSize: id === 'doubao' && !exe ? doubao.release?.size : undefined,
+        // 已打开的旧后台可能仍在提供新界面。只有支持独立登录目录的版本声明此能力。
+        loginQrFolders: id === 'doubao' ? true : undefined,
         authHint: s.authHint, transport: s.transport, imageTransport: s.imageTransport,
       }
     }),
@@ -277,6 +284,60 @@ export async function catalog() {
       domain: url ? new URL(url).host : '',
     })),
   }
+}
+
+// 列举模型和试备课共用同一判断。只返回固定文案，不把账号信息传到页面。
+export function doubaoAuthIssue(text) {
+  if (/network[ _-]?(?:error|unreachable)|fetch failed|econn|etimedout|enotfound|网络|连接失败|超时/i.test(text))
+    return { status: 'network_error', message: '无法连接豆包工作，请检查网络后重新查找。' }
+  if (/login[_ -]required|not[_ -]logged|unauthorized|未登录|需要登录|请先登录|登录已(?:过期|失效)|token[_ -]expired|doubao login/i.test(text) ||
+      /"(?:logged_?in|authenticated)"\s*:\s*false/i.test(text))
+    return { status: 'login_required', message: '豆包工作备课组件还未登录，请返回助手列表扫码授权。', loggedIn: false }
+}
+
+// 桌面端和备课组件的登录状态不互相推断。状态核验不会启动扫码。
+export async function listDoubaoModels(read) {
+  let loggedIn = null
+  const issue = text => {
+    const result = (status, message) => ({ status, message, loggedIn, models: [] })
+    const auth = doubaoAuthIssue(text)
+    if (auth) return { loggedIn, models: [], ...auth }
+    if (/unknown (option|flag|command)|无法识别参数|不支持此命令/i.test(text))
+      return result('unsupported', '当前豆包组件不支持查询模型，请更新后重试。')
+    return result('error', '暂时无法读取豆包工作模型，请重新查找。')
+  }
+  try {
+    const state = await read('auth', 'status', '--verify')
+    const problem = doubaoAuthIssue(state)
+    if (problem) return { loggedIn, models: [], ...problem }
+    if (/已登录|logged in|(?:logged_?in|authenticated)"?\s*[:=]\s*true/i.test(state)) loggedIn = true
+  } catch (e) {
+    const failure = issue(e.message)
+    if (['login_required', 'network_error'].includes(failure.status)) return failure
+    // 兼容只有 model list 的旧版组件。
+  }
+  let raw, result
+  try {
+    raw = await read('model', 'list', '--json')
+    result = JSON.parse(raw)
+  } catch (e) { return issue(raw || e.message) }
+  const body = result?.result ?? result?.data ?? result
+  if (result?.error || result?.success === false || body?.error) return issue(raw)
+  const list = body?.models ?? body
+  if (!Array.isArray(list)) return issue(raw)
+  const models = new Set(), modelLabels = {}
+  for (const item of list) {
+    const id = typeof item === 'string' ? item : item?.model_id || item?.modelId || item?.id || item?.name
+    if (typeof id !== 'string' || !modelPattern.test(id) || /^(auto|default|router|fallback)$/i.test(id)) continue
+    models.add(id)
+    const name = item.display_name || item.displayName || item.model_name || item.modelName || item.name
+    if (typeof name === 'string' && name !== id && /^[\p{L}\p{N} ._+()·\/-]{1,80}$/u.test(name))
+      modelLabels[id] = name.trim()
+    if (models.size === 150) break
+  }
+  return { models: [...models], modelLabels, loggedIn: models.size ? true : loggedIn,
+    status: models.size ? 'ready' : 'unknown',
+    message: models.size ? '已读取豆包工作账号可选的模型，识图能力以试备课为准。' : '豆包工作没有返回可用模型。' }
 }
 
 export async function candidates(id) {
@@ -299,11 +360,11 @@ export async function candidates(id) {
   const classify = (e) => {
     const text = outputOf(e)
     if (
-      /authentication required|please use \/login|not logged|login required|sign in|oauth|unauthorized|401|登录|credential/i.test(
+      /authentication required|please use \/login|not logged|login[ _-]required|doubao login|sign in|oauth|unauthorized|401|登录|credential/i.test(
         text,
       )
     ) {
-      if (id === 'buddy') {
+      if (runtime.modelDiscovery === 'buddy') {
         return {
           status: 'login_required',
           message:
@@ -380,23 +441,22 @@ export async function candidates(id) {
         .map((l) => l.split(/\s+/)[0])
         .filter((x) => /^(gemini|claude|gpt)-/.test(x))
         .map((s) => s.replace(/-(low|medium|high|xhigh)$/, ''))
-    } else if (['qoder', 'doubao'].includes(runtime.modelDiscovery)) {
-      const raw =
-        runtime.modelDiscovery === 'doubao'
-          ? await read('model', 'list', '--json')
-          : await read('--list-models')
+    } else if (runtime.modelDiscovery === 'doubao') {
+      const info = await listDoubaoModels(read)
+      return { ...info, detected: !!info.models.length, transport: runtime.transport, imageTransport: runtime.imageTransport }
+    } else if (runtime.modelDiscovery === 'qoder') {
+      const raw = await read('--list-models')
       try {
         const r = JSON.parse(raw)
+        if (r.error || r.success === false) diagnostic = classify({ message: raw })
         models = (r.result?.models || r.models || r.result || r).map(
           (x) => x.model_id || x.modelId || x.id || x.name || x,
         )
       } catch {
-        if (runtime.modelDiscovery === 'qoder') {
-          models = raw
-            .split('\n')
-            .map((l) => l.trim().split(/\s+/)[0])
-            .filter((x) => /^(?:qoder-|qwen|kimi|glm|claude|gemini|gpt-|minimax|deepseek)/i.test(x))
-        }
+        models = raw
+          .split('\n')
+          .map((l) => l.trim().split(/\s+/)[0])
+          .filter((x) => /^(?:qoder-|qwen|kimi|glm|claude|gemini|gpt-|minimax|deepseek)/i.test(x))
       }
     } else if (runtime.modelDiscovery === 'opencode') {
       models = (await read('models')).split('\n').filter((x) => x.includes('/'))
@@ -419,12 +479,12 @@ export async function candidates(id) {
   } catch (e) {
     diagnostic ||= classify(e)
   } finally {
-    await rm(cwd, { recursive: true, force: true })
+    await removeToolTemp(cwd)
   }
 
   models = [
     ...new Set(
-      models.filter((s) => typeof s === 'string' && modelPattern.test(s) && !['auto', 'default'].includes(s.toLowerCase())),
+      models.filter((s) => typeof s === 'string' && modelPattern.test(s) && !/^(auto|default|router|fallback)$/i.test(s)),
     ),
   ]
   const detected = !!models.length

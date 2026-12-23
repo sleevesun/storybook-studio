@@ -75,6 +75,68 @@ test('四级检测跑正式的两页备课，同一模型，校验落盘，重�
   assert.ok(!(await readFile(join(app.dir, 'config.json'), 'utf8')).includes('小熊'))
 })
 
+test('使用已测助手时版本变化要求重新确认，不静默开始消耗额度的试讲', async t => {
+  let count = 0, stamp = 'original'
+  const app = await start(t, { runtimeStamp: async () => stamp, invoke: async () => { count++; return sample() } })
+  await app.post(a)
+  await app.post(b)
+  assert.equal((await app.post({ ...a, useChecked: true })).ready, true)
+  assert.equal(count, 2)
+  stamp = 'updated'
+  const stale = await app.post({ ...b, useChecked: true })
+  assert.equal(stale.stage, 'tool')
+  assert.match(stale.error, /试备课记录已失效/)
+  assert.equal(count, 2)
+  assert.equal((await app.get()).provider, a.provider)
+})
+
+test('已选助手发生更新时，旧窗口和重新启动的工作台都不能直接交出书页', async t => {
+  let stamp = 'first', calls = 0
+  const options = { runtimeStamp: async () => stamp, invoke: async () => { calls++; return sample() } }
+  const app = await start(t, options)
+  const verified = await app.post(b)
+  assert.ok(verified.ready && verified.visionReady)
+  const page = await readFile(new URL('../public/images/bear1.jpg', import.meta.url), 'base64')
+  const data = { ...b, signature: verified.signature, mode: 'book', style: 'story', ageMonths: 42,
+    level: 1, reply: 0, images: Array(2).fill('data:image/jpeg;base64,' + page) }
+  stamp = 'updated'
+  const restarted = await start(t, { ...options, configDir: app.dir })
+  for (const session of [app, restarted]) {
+    const stale = await session.get()
+    assert.equal(stale.provider, b.provider)
+    assert.equal(stale.verification, 'expired')
+    assert.ok(!stale.visionReady && !stale.ready)
+    const response = await session.request('prepare', data)
+    assert.equal(response.status, 409)
+    const problem = await response.json()
+    assert.equal(problem.stage, 'tool')
+    assert.match(problem.error, /重新.*试备课/)
+    assert.equal(calls, 1)
+  }
+  assert.equal((await restarted.post({ ...b, test: true })).ready, true)
+  assert.equal(calls, 2)
+  const response = await restarted.request('prepare', data)
+  assert.ok(JSON.parse((await response.text()).trim().split('\n').at(-1)).result)
+  assert.equal(calls, 3)
+})
+
+test('助手安装和登录只接受确认后的固定操作，拒绝外部参数及跨站请求', async t => {
+  const { request, origin } = await start(t)
+  for (const data of [
+    { provider: 'doubao', action: 'install' },
+    { provider: 'doubao', action: 'login', confirm: false },
+    { provider: 'doubao', action: 'install', confirm: true, url: 'https://example.org/' },
+    { provider: 'buddy', action: 'login', confirm: true, args: ['unexpected'] },
+    { provider: 'buddy', action: 'install', confirm: true },
+    { provider: 'workbuddy', action: 'login', confirm: true },
+    { provider: 'doubao', action: 'other', confirm: true },
+  ]) assert.equal((await request('assistant/setup', data)).status, 400)
+  assert.equal((await fetch(origin + '/api/assistant/setup', {
+    method: 'POST', headers: { Origin: 'https://example.org', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'doubao', action: 'install', confirm: true }),
+  })).status, 403)
+})
+
 test('仅识图、跳过和缺译文都不能冒充备课通过，失败不切换选中的工具', async t => {
   let calls = 0
   const app = await start(t, { invoke: async req => {

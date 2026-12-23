@@ -359,7 +359,7 @@ export async function prepare(
   const assist = mode === 'assist'
   const adult = data.parentLevel ?? 0, stage = data.stage ?? 0
   validate(Number.isInteger(adult) && parentHelp[adult] && Number.isInteger(stage) && stageTips[stage])
-  const hy4 = data.provider === 'buddy' && /^hy4/i.test(data.model)
+  const hy4 = ['buddy', 'workbuddy'].includes(data.provider) && /^hy4/i.test(data.model)
   // 超过两页时 HY4 会先通读全书，再逐页生成，已写完的每一页都可独立恢复。
   const batchSize = hy4 ? (assist || images.length <= 2 ? 2 : 1) : 4
   const total = single || assist ? data.total : images.length

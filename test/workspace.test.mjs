@@ -24,6 +24,7 @@ async function workspace(t) {
     lanPort: 0,
     initial: { provider: 'buddy', model: 'hy4std', verified: true },
     runtimeStamp: async () => 'workspace-test',
+    findExecutable: async () => null,
     verify: async () => {},
     invoke: async ({ prompt, schema }, model) => {
       const { 输入页码:numbers, 已有讲稿:scripts } = JSON.parse(prompt.split('\n').at(-1))
@@ -104,7 +105,7 @@ async function workspace(t) {
       document, window: { scrollTo() {}, addEventListener() {}, speechSynthesis }, speechSynthesis,
       URLSearchParams, URL, Blob, AbortController, structuredClone,
       setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, setInterval() {}, location: { search, href: origin + '/' + search },
-      console, fetch: request, TextDecoderStream, localStorage: { getItem: () => null, setItem() {} },
+      console, fetch: request, TextDecoder, localStorage: { getItem: () => null, setItem() {} },
       FormData: class { constructor(entries) { return entries } },
       sample: 'data:image/jpeg;base64,' + jpeg.toString('base64'),
       reencoded: 'data:image/jpeg;base64,' + reencoded.toString('base64'),
@@ -132,6 +133,8 @@ test('手机配对后直达绘本馆，滑动翻页同步到电脑，竖滚和�
   const { run, click, elements, touches } = await client(null, { phone: true })
   assert.equal(run('view'), 'library')
   assert.match(elements['#app'].innerHTML, /我的绘本馆/)
+  assert.match(elements['#app'].innerHTML, /查看讲稿/)
+  assert.doesNotMatch(elements['#app'].innerHTML, /打开备课|选择备课助手|备课台/)
   assert.doesNotMatch(elements['#app'].innerHTML, /data-do="(?:upload|lan|delbook:\d+)"/)
   await click('readbook:2')
   const start = () => touches.touchstart({ touches: [{ clientX: 230, clientY: 120 }], target: { closest: () => true } })
@@ -311,6 +314,21 @@ test('后台单页生成时切换绘本，预览与应用只命中原目标页',
 
 const whole = 'prepareBook(book,{level:"auto",style:"story"})'
 const resume = 'prepareBook(book,book.prepResume.plan,false,true)'
+test('提交之前另一扇工作台更换了助手时，先返回助手设置，不读书页也不发起生成', async t => {
+  const { client, fetchLocal, calls } = await workspace(t)
+  const { run, click, submit } = await client()
+  await click('plan:2')
+  run(`var checkedBeforeSending = []
+    imageForModel = async () => { checkedBeforeSending.push('read'); return sample }
+    settings = tab => checkedBeforeSending.push(tab + ':' + panel)`)
+  const switched = await fetchLocal('/api/provider', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'buddy', model: 'other', skipVerify: true }) })
+  assert.equal(switched.status, 200)
+  await submit({ book: '2', level: 'auto', style: 'story', preference: '保留讲法' })
+  assert.equal(run('checkedBeforeSending.join()'), 'model:plan')
+  assert.deepEqual(calls, [])
+})
+
 test('中断后恢复两页进度，换模型不续跑，完成后工作台和磁盘同步清除断点', async (t) => {
   const { client, shelf, faults, calls, fetchLocal } = await workspace(t)
   const first = await client()
@@ -428,6 +446,20 @@ test('退出前立即写入最新笔记，无法保存时明确提醒', async (t
   assert.equal((await shelf.readState()).edits[run('pageKey()')].note, 'new')
 })
 
+test('Mac 退出应用会提醒陪读中断，普通浏览器关闭页面不提示断开服务', async t => {
+  const { client, fetchLocal } = await workspace(t)
+  const toggle = enabled => fetchLocal('/api/lan', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }) })
+  await toggle(true)
+  const { run } = await client()
+  assert.equal(run('closeWarning()'), '')
+  assert.match(await run('prepareForClose()'), /手机陪读.*最小化/)
+  assert.match(await run('testController = new AbortController(); prepareForClose()'), /设置备课助手.*\n手机陪读/)
+  await toggle(false)
+  await run('testController = null; refreshProvider()')
+  assert.equal(await run('prepareForClose()'), '')
+})
+
 test('最后一步保存失败，重试只写讲稿和讲法，不重复调用模型', async (t) => {
   const { client, shelf, calls, faults } = await workspace(t)
   const { run, click } = await client()
@@ -467,6 +499,129 @@ test('导入中途保存失败可预览并复用原图，成功后只留一本�
   await assert.rejects(fetch(src))
 })
 
+test('流式试备课可逐字节解析中文、无换行结尾和失败消息，断流不会当作成功', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const read = run('readModelStream')
+  const response = text => new Response(new ReadableStream({
+    start(controller) {
+      for (const byte of Buffer.from(text)) controller.enqueue(Uint8Array.of(byte))
+      controller.close()
+    },
+  }))
+  const seen = []
+  const output = await read(response('{"progress":"正在试讲"}\r\n\n{"batch":"第 1 页"}\n{"result":{"text":"小熊🐻"}}'), async event => {
+    await Promise.resolve()
+    seen.push(event.progress || event.batch || event.result.text)
+  })
+  assert.equal(output.text, '小熊🐻')
+  assert.deepEqual(seen, ['正在试讲', '第 1 页', '小熊🐻'])
+  await assert.rejects(read(response('{"error":"没有登录","stage":"account"}'), () => {}),
+    { message: '没有登录', stage: 'account' })
+  await assert.rejects(read(response('{"progress":"开始"}\n'), () => {}), /连接中断/)
+  await assert.rejects(read(Response.json({ error: '操作未确认' }, { status: 400 }), () => {}), /操作未确认/)
+})
+
+test('家长选择助手时保留已选服务，内置入口不重复，登录、看图和试备课状态分开', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  run("provider = { provider:'buddy', model:'saved-id', visionReady:true, isLocal:true, ready:false }")
+  run("var catalogUI = {local:[{id:'workbuddy-desktop', transport:'desktop-bridge'}, {id:'workbuddy', bundledIn:'WorkBuddy',availability:'cli'}, {id:'buddy', name:'CodeBuddy CLI', bundledIn:'WorkBuddy', availability:'cli'}, {id:'doubao',availability:'desktop-only', downloadSize:1234}, {id:'codex',availability:'cli'}], api:[]}")
+  run('var choicesUI=assistantChoices(catalogUI,provider)')
+  assert.equal(run("choicesUI.map(x=>x.id).join()"),'buddy,codex,doubao')
+  assert.equal(run("assistantModel(choicesUI[0],['other-vision'],provider)"),'saved-id')
+  assert.equal(run("assistantModel(choicesUI[0],['other-vision'],{...provider, verification:'expired'})"),'other-vision')
+  assert.equal(run("assistantModel({},['auto','fake-tts','default','plain','other-vl-1'],provider)"),'other-vl-1')
+  assert.equal(run("assistantModel({checked:[{model:'older',checkedAt:1},{model:'newer',checkedAt:5}]},['plain'],provider)"),'newer')
+  assert.equal(run("assistantState(choicesUI[0],provider,{status:'ready'})"),'待试备课')
+  assert.equal(run("assistantState(choicesUI[0],provider,{loggedIn:false})"),'需要登录')
+  assert.equal(run("assistantState(choicesUI[0],{...provider,ready:true})"),'正在使用')
+  const html = run('assistantList(choicesUI, choicesUI[0], provider, new Map(), false) + serviceButton() + scopeHint()')
+  assert.match(html,/WorkBuddy/)
+  assert.match(html,/豆包工作/)
+  assert.match(html,/需安装组件/)
+  assert.doesNotMatch(html,/CLI|API Key|代理|命令行|saved-id|模型 ID|实测可备课/)
+  assert.equal(run('assistantGuide(choicesUI[2],{},provider,"").action'),'install')
+  assert.equal(run("assistantGuide({id:'doubao',availability:'cli'},{loggedIn:false},provider,'demo').action"),'login')
+  assert.equal(run("assistantGuide({id:'buddy',availability:'cli'},{status:'login_required'},provider,'').action"),'login')
+  assert.equal(run("assistantGuide({id:'custom',availability:'saved'},{},{requiresKey:true,hasKey:false},'demo').action"),'advanced')
+  assert.doesNotMatch(run("assistantProblem('account','CodeBuddy CLI 未通过授权。请在终端运行 codebuddy /login。')"),/CLI|终端|login/)
+  assert.match(run("assistantProblem('account','额度不足')"),/额度/)
+  assert.match(run("assistantProblem('lesson','无法保存或读回')"),/书库/)
+})
+
+test('豆包工作本地检查失败时保留手动扫码入口，不能误报断网、已登录或替家长发起授权', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const entry = { id: 'doubao', availability: 'cli' }
+  const current = { provider: 'buddy', model: 'selected', ready: true }
+  const discover = run('discoverAssistant')
+  const state = run('assistantState')
+  const guide = run('assistantGuide')
+  const calls = []
+  const local = await discover(entry.id, async (url, options) => {
+    calls.push([url, options?.method || 'GET'])
+    return Response.json({ error: '无法读写本地文件，请检查书库位置和磁盘空间。' }, { status: 400 })
+  })
+  assert.deepEqual(calls, [['/api/models/doubao', 'GET']])
+  assert.equal(state(entry, current, local), '登录待确认')
+  const windows = { ...current, isLocal: true, platform: 'win32' }
+  assert.equal(state(entry, windows, local), '需要重启')
+  assert.equal(guide(entry, local, windows, '').action, 'alternative')
+  assert.equal(guide({ ...entry, loginQrFolders: true }, local, windows, '').action, 'login')
+  const prompt = guide(entry, local, current, '')
+  assert.equal(prompt.action, 'login')
+  assert.match(prompt.text, /扫码登录/)
+  assert.match(prompt.text, /已扫码/)
+  assert.doesNotMatch(prompt.text, /网络|CLI|命令行|磁盘|模型/)
+  assert.equal(guide({ id: 'workbuddy', availability: 'cli' }, local, current, '').action, undefined)
+  assert.equal(guide({ ...entry, availability: 'desktop-only', downloadSize: 123 }, local, current, '').action, 'install')
+  const offline = await discover(entry.id, async () => { throw new TypeError('offline') })
+  assert.equal(guide(entry, offline, current, '').action, undefined)
+  const network = await discover(entry.id, async () => Response.json({ status: 'network_error', models: [] }))
+  assert.match(guide(entry, network, current, '').text, /网络/)
+  assert.equal(guide(entry, network, current, '').action, undefined)
+  const login = await discover(entry.id, async () => Response.json({ status: 'login_required', models: [] }))
+  assert.equal(state(entry, current, login), '需要登录')
+  assert.equal(guide(entry, login, current, '').action, 'login')
+  assert.equal(state(entry, windows, login), '需要重启')
+  assert.equal(state({ ...entry, loginQrFolders: true }, windows, login), '需要登录')
+  assert.match(guide(entry, login, current, '').text, /客户端和备课组件分别登录/)
+  assert.match(run("assistantProblem('vision','豆包工作未提供直接图片输入，请更新工具。')"), /不能接收图片/)
+  const ready = await discover(entry.id, async () => Response.json({ status: 'ready', models: ['test-vision'] }))
+  assert.equal(guide(entry, ready, current, ready.models[0]), null)
+})
+
+test('普通模式可明确选备课模型，切换与重新查找保留有效选择，旧账号和占位选项不可误选', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const picker = run('assistantModelChoices')
+  const entry = { id: 'workbuddy', availability: 'cli', checked: [{ model: 'first', checkedAt: 7 }] }
+  const info = { status: 'ready', detected: true, models: ['first', 'second-vl', 'third', 'auto', 'demo-tts', 'third'] }
+  const current = { provider: entry.id, model: 'first', ready: true }
+  const selected = picker(entry, info, current, 'third')
+  assert.equal(selected.value, 'third')
+  assert.deepEqual(Array.from(selected.names), ['first', 'second-vl', 'third'])
+  assert.equal(picker(entry, info, current).value, 'first')
+  assert.equal(picker(entry, { ...info, models: ['second-vl'] }, current, 'third').value, 'second-vl')
+  assert.equal(run('assistantState')(entry, current, { ...info, models: ['second-vl'] }), '需换模型')
+  assert.equal(picker({ ...entry, checked: [] }, { models: ['new-model'], detected: false },
+    { ...current, verification: 'expired' }).value, 'new-model')
+  assert.match(run('assistantProblem')('account', '无法使用所选模型，请核对模型名称和账号权限。'), /换个模型/)
+  assert.equal(picker({ ...entry, checked: [] }, info, {}).value, 'second-vl')
+  assert.equal(picker({ id: 'custom', availability: 'saved', models: [] }, {}, { provider: 'custom', model: 'manual-vision' }).value, 'manual-vision')
+  const doubao = { ...entry, id: 'doubao' }
+  for (const status of ['login_required', 'network_error', 'unavailable', 'local_error', 'error']) {
+    const blocked = picker(doubao, { ...info, status }, { ...current, provider: 'doubao' }, 'third')
+    assert.equal(blocked.value, '')
+    assert.equal(blocked.names.length, 0)
+    assert.ok(blocked.placeholder)
+  }
+  assert.match(picker(doubao, { status: 'login_required' }, {}).placeholder, /登录/)
+  assert.equal(picker(doubao, { status: 'ready', models: [] }, { provider: 'doubao', model: 'stale' }).value, '')
+  assert.equal(picker({ ...doubao, availability: 'desktop-only' }, {}, {}), null)
+})
+
 test('本机工具按命令行和桌面端分组，桌面程序不会重复出现在缺失列表', async t => {
   const { client } = await workspace(t)
   const { run } = await client()
@@ -486,6 +641,31 @@ test('本机工具按命令行和桌面端分组，桌面程序不会重复出�
   assert.match(html, /已安装桌面端，缺少 CLI（1）.*Qoder CLI.*qodercli/)
   assert.match(html, /未检测到的工具（1）<\/summary><p>Qwen Code<\/p>/)
   assert.equal(run('localToolDetails(localToolGroups([]))'), '')
+})
+
+test('陪读设备各自选择音色，语言不同的同名音色不混用，禁用存储时仍可在本页选择', async t => {
+  const { client, shelf } = await workspace(t)
+  const voices = [
+    { name: 'Default', voiceURI: 'same', lang: 'en-US' },
+    { name: 'Default', voiceURI: 'same', lang: 'zh-CN' },
+    { name: 'Phone', voiceURI: 'other', lang: 'en-GB' },
+  ]
+  const speech = { getVoices: () => voices }
+  const before = await shelf.readState()
+  const phone = await client(speech, { phone: true })
+  phone.run(`
+    localStorage.getItem = () => { throw Error('blocked') }
+    localStorage.setItem = () => { throw Error('blocked') }
+    rememberCompanionVoice('ttsVoice', 'other')
+    rememberCompanionVoice('ttsVoiceZh', 'same')
+  `)
+  assert.equal(phone.run("pickBestSystemVoice('en-US').lang"), 'en-GB')
+  assert.equal(phone.run("pickBestSystemVoice('zh-CN').lang"), 'zh-CN')
+  const tablet = await client(speech, { phone: true })
+  assert.equal(tablet.run("pickBestSystemVoice('en-US').lang"), 'en-US')
+  tablet.run("localStorage.getItem = key => key === 'studio.device.ttsVoice' ? 'other' : null")
+  assert.equal(tablet.run("pickBestSystemVoice('en-US').lang"), 'en-GB')
+  assert.deepEqual(await shelf.readState(), before)
 })
 
 test('Edge 异步返回英语音色时刷新已打开的选择框，保留用户选择', async t => {

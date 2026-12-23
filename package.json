@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node server.mjs",
     "desktop:build": "zsh desktop/build.zsh",
+    "desktop:build:windows": "node desktop/build-windows.mjs",
     "test": "node --test test/*.test.mjs"
   }
 }

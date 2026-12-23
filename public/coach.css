@@ -137,7 +137,7 @@
   .readbar { padding:6px 3vw; height:auto; min-height:56px }
   .readbar > b,.readbar .compactChip span,.readExit span { display:none }
   .readbar > .row { min-width:0; gap:5px }
-  .readbar .compactChip,.readbar .iconbtn,.readbar .listen,.readbar .readExit { min-width:32px; min-height:36px; padding:5px }
+  .readbar .compactChip,.readbar .iconbtn,.readbar .listen,.readbar .readExit { padding:5px }
   .readbar .helpSelect { font-size:13px; max-width:102px }
   .familyText > div { display:block }
   .familyText strong { display:block; margin-bottom:4px }
@@ -164,6 +164,25 @@
   .script .scriptHead .grow { display:none }
   .script .scriptHead .helpSelect { margin-left:auto; padding-left:5px; padding-right:18px; background-position:right 2px center }
   .script .scriptHead .listen,.script .scriptHead .edit { min-width:34px; width:34px; padding-inline:4px }
+}
+/* 横屏手机和平板也保留便于手指点按的区域，避免仅按屏幕宽度判断设备。 */
+:root[data-client=companion] #app { padding-inline:env(safe-area-inset-left) env(safe-area-inset-right) }
+:root[data-client=companion] header { padding-top:env(safe-area-inset-top) }
+:root[data-client=companion] .readbar {
+  padding-top:env(safe-area-inset-top); height:auto; min-height:calc(56px + env(safe-area-inset-top)); padding-bottom:0;
+}
+:root[data-client=companion] .reader footer {
+  box-sizing:content-box; padding-bottom:env(safe-area-inset-bottom); height:56px;
+}
+:root[data-client=companion] :is(.top,.bar,.shelfActions,.readbar,.modalhd,.tools,#saveWarning) button,
+:root[data-client=companion] :is(.readbar .helpSelect,.rail .step) {
+  min-width:44px; min-height:44px;
+}
+:root[data-client=companion] .shelfActions { flex-wrap:wrap }
+:root[data-client=companion] .notes textarea { font-size:16px }
+@media (max-width:350px) {
+  :root[data-client=companion] .readbar { padding-inline:4px; gap:4px }
+  :root[data-client=companion] .readbar .helpSelect { max-width:80px }
 }
 @media (prefers-reduced-motion:no-preference) {
   .nextLine > div:not([hidden]),.training,.sourceText[open] > div,.inlineTalk[open] > div { animation:guideIn var(--guide-ease) both }

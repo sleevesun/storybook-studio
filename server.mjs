@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import { prepare } from './lessons.mjs'
 import { configuration, modelRequest } from './providers.mjs'
 import { tools, apis, catalog, candidates, ServiceError, executable } from './catalog.mjs'
+import { workBuddyBundleFor } from './runtimes.mjs'
 import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp as identifyRuntime,
   runReadiness, completeEnglishLesson, matchesLesson } from './readiness.mjs'
 import { verifyVision } from './vision.mjs'
@@ -17,6 +18,7 @@ import { pageId, sampleImages } from './public/state.mjs'
 import { synthesizeSpeech } from './tts.mjs'
 import { createSpeechService } from './speech/service.mjs'
 import { qrSvg } from './qr.mjs'
+import { setupAssistant } from './assistant-setup.mjs'
 
 function errorText(e, path) {
   if (e instanceof ServiceError || e instanceof ShelfError) return e.message
@@ -84,24 +86,24 @@ const describe = (c, isLocal = true, shelfPath = '') => ({
 const same = (a, b) =>
   a.provider === b.provider && a.model === b.model && a.endpoint === b.endpoint && a.key === b.key
 
-function lanIPs() {
-  const nets = networkInterfaces()
-  const ips = []
+const expiredCheck = '上次试备课记录已失效，请重新查找后试备课。'
+
+function lanIPs(nets) {
+  // 虚拟网卡也可能占用 192.168 网段。优先无线和有线局域网，保留其他地址供扫码不通时切换。
+  const scores = new Map()
   for (const [name, list] of Object.entries(nets)) {
-    if (!list) continue
-    for (const info of list) {
-      if (info.family === 'IPv4' && !info.internal) {
-        ips.push({ ip: info.address, name })
-      }
+    const virtual = /virtual|vethernet|vmware|vbox|hyper-v|wsl|docker|vpn|^u?tun|^tap|tailscale|zerotier|虚拟/i.test(name)
+    const wireless = /wi-?fi|wlan|wireless|无线/i.test(name)
+    const physical = /ethernet|以太网|^en\d+$/i.test(name)
+    for (const { address, family, internal } of list || []) {
+      if (family !== 'IPv4' || internal) continue
+      const local = /^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address)
+      const rank = address.startsWith('169.254.') ? 9 : virtual ? 8 :
+        (local ? 0 : 3) + (wireless ? 0 : physical ? 1 : 2)
+      scores.set(address, Math.min(rank, scores.get(address) ?? Infinity))
     }
   }
-  // Prefer typical Wi-Fi / LAN subnets (192.168.*, 10.*, 172.16-31.*)
-  ips.sort((a, b) => {
-    const score = (ip) =>
-      ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : /^172\.(?:1[6-9]|2\d|3[01])\./.test(ip) ? 2 : 3
-    return score(a.ip) - score(b.ip)
-  })
-  return ips.map((x) => x.ip)
+  return [...scores.keys()].sort((a, b) => scores.get(a) - scores.get(b))
 }
 
 function parseCookies(header) {
@@ -140,7 +142,8 @@ const pairPageHtml = (error = '') => `<!doctype html>
 <style>
   :root{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;background:#f8f8f5;color:#2b2a27}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:16px}
+  body{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:16px;
+    padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
   .card{width:min(420px,100%);background:#fff;border:1px solid #e9e8e3;border-radius:20px;padding:28px clamp(16px,5vw,24px);box-shadow:0 8px 30px #00000010;text-align:center}
   h1{margin:0 0 8px;font-size:22px}
   p{margin:0 0 20px;font-size:14px;line-height:1.6;color:#676862}
@@ -153,8 +156,8 @@ const pairPageHtml = (error = '') => `<!doctype html>
 <body>
   <form class="card" method="POST" action="/api/lan/pair">
     <h1>连接绘本搭子</h1>
-    <p>请输入电脑端「手机 / Pad 陪读」界面显示的 6 位配对码，或直接扫描电脑上的二维码。</p>
-    ${error ? `<div class="err">${error}</div>` : ''}
+    <p>点击电脑上方的二维码图标，输入那里显示的 6 位配对码，也可以直接扫码。</p>
+    ${error ? `<div class="err" role="alert">${error}</div>` : ''}
     <input name="pin" aria-label="6 位配对码" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required autofocus />
     <button type="submit">进入绘本馆陪读</button>
   </form>
@@ -194,6 +197,7 @@ export function studio({
   checkTool = inspectTool,
   checkAccount = inspectAccount,
   runtimeStamp = identifyRuntime,
+  findExecutable = executable,
   synthesize = synthesizeSpeech,
   voiceRuntime,
   initial = { provider: 'codex', model: tools.codex.models[0] },
@@ -202,6 +206,7 @@ export function studio({
   configDir,
   persistConfig = false,
   lanPort = Number(process.env.LAN_PORT || 47632),
+  networks = networkInterfaces,
 } = {}) {
   const shelf = providedShelf || createShelf({ shelfDir, configDir })
   let config = { ...initial }
@@ -242,18 +247,28 @@ export function studio({
       : cfg.verificationVersion === 2 && ['skipped', 'failed'].includes(cfg.verification) ? cfg.verification : 'untested'
   }
 
+  const recordedCheck = c => lessonChecks.find(r => r.provider === c.provider && r.model === c.model)
+
   async function lastCheck(c) {
     if (apis[c.provider]) return same(c, config) ? apiCheck : null
-    const record = lessonChecks.find(r => r.provider === c.provider && r.model === c.model)
+    const record = recordedCheck(c)
     return record && record.stamp === await runtimeStamp(c) ? record : null
   }
 
   async function statusForClient(isLocal) {
+    if (!isLocal) return { app: 'storybook-studio', isLocal: false }
     const current = config
-    const dir = isLocal ? await shelf.getShelfDir().catch(() => '') : ''
-    const status = describe(current, isLocal, dir)
+    const dir = await shelf.getShelfDir().catch(() => '')
+    const status = describe(current, true, dir)
+    if (tools[current.provider]?.modelDiscovery === 'buddy')
+      status.bundledIn = workBuddyBundleFor(await findExecutable(current.provider))?.app.name
     const check = status.visionReady && await lastCheck(current)
-    return { ...status, ready: !!check, checkedAt: check?.checkedAt || null }
+    // 已经有版本记录的助手更新或消失后，不能退回到旧版的仅识图名单。
+    if (!check && recordedCheck(current)) {
+      status.visionReady = false
+      status.verification = 'expired'
+    }
+    return { ...status, ready: !!check, checkedAt: check?.checkedAt || null, lanEnabled: !!lanServer }
   }
 
   async function checkedCatalog() {
@@ -355,18 +370,20 @@ export function studio({
     }
   }
 
-  function lanInfo() {
+  function lanInfo(index = 0) {
     const enabled = Boolean(lanServer && lanActivePort)
-    const ips = enabled ? lanIPs() : []
+    const ips = enabled ? lanIPs(networks()) : []
     const urls = ips.map((ip) => `http://${ip}:${lanActivePort}`)
-    const primaryUrl = urls[0] ? `${urls[0]}/?pair=${lanPin}` : ''
+    const addressIndex = Number.isInteger(index) && index >= 0 && index < urls.length ? index : 0
+    const pairUrl = urls.length ? `${urls[addressIndex]}/?pair=${lanPin}` : ''
     return {
       enabled,
       port: lanActivePort,
       pin: enabled ? lanPin : '',
       urls,
-      pairUrl: primaryUrl,
-      qrSvg: primaryUrl ? qrSvg(primaryUrl) : '',
+      addressIndex,
+      pairUrl,
+      qrSvg: pairUrl ? qrSvg(pairUrl) : '',
     }
   }
 
@@ -503,7 +520,7 @@ export function studio({
         }
         if (path === '/api/lan') {
           if (!isLocal) return send(403, { error: '仅限在电脑端管理手机/Pad 连接。' })
-          return send(200, lanInfo())
+          return send(200, lanInfo(Number(urlObj.searchParams.get('index'))))
         }
         if (path === '/api/catalog') {
           if (!isLocal) return send(403, { error: '仅限在电脑端配置备课模型。' })
@@ -672,7 +689,7 @@ export function studio({
         if (data.action === 'rotate' && lanServer) {
           lanPin = String(randomInt(100000, 1000000))
           lanSession = randomBytes(24).toString('hex')
-          return send(200, lanInfo())
+          return send(200, lanInfo(data.index))
         }
         const info = data.enabled ? await startLan() : await stopLan()
         return send(200, info)
@@ -687,7 +704,7 @@ export function studio({
       }
 
       if (task) return send(409, { error: '还有一个任务在进行，请稍后再试。' })
-      if (!['/api/provider', '/api/prepare'].includes(path)) return send(404, {})
+      if (!['/api/provider', '/api/prepare', '/api/assistant/setup'].includes(path)) return send(404, {})
 
       const ctrl = new AbortController()
       task = ctrl
@@ -695,6 +712,17 @@ export function studio({
         if (!res.writableEnded) ctrl.abort()
       })
       try {
+        if (path === '/api/assistant/setup') {
+          const data = await jsonBody(req, 512)
+          const allowed = (data.provider === 'doubao' && ['install', 'login'].includes(data.action)) ||
+            (data.provider === 'buddy' && data.action === 'login')
+          if (!allowed || data.confirm !== true || Object.keys(data).length !== 3)
+            throw new ServiceError('请选择并确认要执行的操作。')
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
+          await setupAssistant(data.provider, data.action, ctrl.signal, emit)
+          emit({ result: { done: true } })
+          return res.end()
+        }
         if (path === '/api/provider') {
           const data = await jsonBody(req, 4096)
           const stream = data.stream === true
@@ -712,6 +740,7 @@ export function studio({
             throw e
           }
           const check = await lastCheck(candidate)
+          if (data.useChecked && !check) throw new ServiceError(expiredCheck, 'tool')
           if (data.test || (!data.skipVerify && !check)) {
             await runVerification(candidate, ctrl.signal, progress => { if (stream) emit({ check: progress }) })
           } else {
@@ -726,19 +755,23 @@ export function studio({
 
         const data = await jsonBody(req, 80 * 1024 * 1024)
         if (data.provider !== config.provider || data.model !== config.model) {
-          return send(409, { error: '模型选择已变化，请刷新后重试。' })
+          return send(409, { error: '备课助手已变化，请重新确认后再试。', stage: 'tool' })
         }
         if ((scope && scope !== shelf.status().shelfId) ||
             (data.signature && data.signature !== modelSignature(config))) {
-          return send(409, { error: '模型或书库已更换，请重新载入后再备课。' })
+          return send(409, { error: '备课助手或书库已更换，请重新载入后再备课。' })
         }
         if (!config.provider || !config.model || (needsKey(config) && !config.key) ||
             (config.provider === 'custom' && !config.endpoint)) {
-          throw new ServiceError('请先在模型设置中选择工具或填写 API Key。')
+          throw new ServiceError('请先选择备课助手并完成授权。', 'account')
         }
+        // 工作台可能一直开着，工具在选定后仍可能被升级、移除或切换到另一个安装位置。
+        const record = recordedCheck(config)
+        if (record && record.stamp !== await runtimeStamp(config))
+          return send(409, { error: expiredCheck, stage: 'tool' })
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
         if (!config.verified && config.verification !== 'skipped') {
-          emit({ progress: '正在用两张测试图核对 ' + config.model + ' 的识图能力…' })
+          emit({ progress: '正在用两张测试图检查助手的识图能力…' })
           await runVerification(config, ctrl.signal)
           emit({ verified: true })
         }
@@ -748,7 +781,7 @@ export function studio({
         const call = (request) => { modelCalled = true; return invoke(request, selected) }
         const canConfirm = isLocal && selected.verified && data.mode === 'book' && !data.resume &&
           (!data.teachLang || data.teachLang === 'en') && validBookId(data.bookId)
-        const stamp = canConfirm ? await runtimeStamp(selected) : ''
+        const stamp = canConfirm ? record?.stamp || await runtimeStamp(selected) : ''
         data.signature = modelSignature(selected)
         const result = await prepare(
           data,
@@ -805,9 +838,8 @@ export function studio({
 }
 
 export async function startStudio({ desktop = false, port = Number(process.env.PORT || 47631), lan = false } = {}) {
-  const initial = (await executable('codex'))
-    ? { provider: 'codex', model: tools.codex.models[0] }
-    : { provider: '', model: '' }
+  // 第一次备课由家长选择助手。只发现了软件不能替用户决定把书页交给谁。
+  const initial = { provider: '', model: '' }
   const server = studio({ initial, persistConfig: true })
   await server.hydrate()
   const cfg = await server.shelf.readConfig()

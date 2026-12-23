@@ -139,7 +139,7 @@ function confirmAssist(b,only) {
     '<input type="hidden" name="book" value="'+books.indexOf(b)+'">' +
     (only!=null?'<input type="hidden" name="only" value="'+only+'">':'') +
     '<p>将为《'+esc(b.name)+'》的 '+list.length+' 页补充逐句中文、动作和接话。保留原稿、手改内容、笔记与阅读记录。</p>' +
-    '<p class="sub">会使用这些页的图片、当前讲稿和全书情节线索。每批完成后保存，未写讲稿的空白页会跳过。</p>' + scopeHint(),'开始补充')
+    '<p class="sub">会使用这些页的图片、当前讲稿和全书情节线索。每批完成后保存，未写讲稿的空白页会跳过。</p>' + scopeHint(),canPrepare() ? '开始补充' : '选择备课助手')
 }
 function stageCard(b) {
   const [title,tip] = stageFor(b)

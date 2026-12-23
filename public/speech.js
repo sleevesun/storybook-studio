@@ -2,11 +2,26 @@
 let previewAudio = null,
   speechPaneCleanup = null
 
+// 设备音色由各自的系统提供。陪读设备只在当前浏览器保存选择，禁用本地存储时仍可在本页使用。
+const companionVoices = new Map()
+function deviceVoice(key) {
+  if (!provider.isLocal) {
+    if (companionVoices.has(key)) return companionVoices.get(key)
+    try { return localStorage.getItem('studio.device.' + key) ?? state?.[key] } catch {}
+  }
+  return state?.[key]
+}
+
+function rememberCompanionVoice(key, value) {
+  companionVoices.set(key, value)
+  try { localStorage.setItem('studio.device.' + key, value) } catch {}
+}
+
 function refreshVoiceOptions() {
   const voices = listSystemVoices()
-  for (const [selector, hintId, lang, name, saved] of [
-    ['#sysVoiceSelect', '#sysVoiceHint', 'en', '英语', state?.ttsVoice],
-    ['#sysVoiceZh', '#sysVoiceZhHint', 'zh', '中文', state?.ttsVoiceZh],
+  for (const [selector, hintId, lang, name, key] of [
+    ['#sysVoiceSelect', '#sysVoiceHint', 'en', '英语', 'ttsVoice'],
+    ['#sysVoiceZh', '#sysVoiceZhHint', 'zh', '中文', 'ttsVoiceZh'],
   ]) {
     const select = $(selector)
     if (!select) continue
@@ -16,7 +31,7 @@ function refreshVoiceOptions() {
         v.voiceURI || v.name,
         v.name + ' (' + v.lang + ')' + (/natural|enhanced|premium|siri/i.test(v.name) ? ' ★自然' : ''),
       ])
-    const wanted = select.dataset?.pending ?? (saved || '')
+    const wanted = select.dataset?.pending ?? (deviceVoice(key) || '')
     select.innerHTML = opt([['', '自动选择' + name + '音色'], ...choices], wanted)
     select.onchange = () => {
       select.dataset.pending = select.value
@@ -35,12 +50,13 @@ function refreshVoiceOptions() {
 }
 
 function pickBestSystemVoice(lang = 'en-US', preferred, localOnly = false) {
-  const voices = listSystemVoices().filter((v) => !localOnly || v.localService === true)
-  const wanted = preferred ?? (lang.startsWith('zh') ? state.ttsVoiceZh : state.ttsVoice)
+  const prefix = lang.slice(0, 2).toLowerCase()
+  const voices = listSystemVoices().filter((v) => v.lang?.toLowerCase().startsWith(prefix) && (!localOnly || v.localService === true))
+  const wanted = preferred ?? deviceVoice(prefix === 'zh' ? 'ttsVoiceZh' : 'ttsVoice')
   return (
     (wanted && voices.find((v) => v.voiceURI === wanted || v.name === wanted)) ||
     voices.find((v) => v.lang?.toLowerCase() === lang.toLowerCase()) ||
-    voices.find((v) => v.lang?.toLowerCase().startsWith(lang.slice(0, 2))) ||
+    voices[0] ||
     null
   )
 }
@@ -122,7 +138,8 @@ async function audition(button, lang, config, say) {
   try {
     if (config.provider === 'system') {
       if (!window.speechSynthesis) throw Error('设备不支持朗读。')
-      const u = (item.utter = new SpeechSynthesisUtterance(ttsState.samples[cn ? 'zh' : 'en']))
+      const sample = ttsState.samples?.[cn ? 'zh' : 'en'] || (cn ? '我们一起读故事吧。' : "Let's read a story together.")
+      const u = (item.utter = new SpeechSynthesisUtterance(sample))
       const voice = pickBestSystemVoice(lang, cn ? config.voiceZh : config.voice)
       if (voice) u.voice = voice
       u.lang = voice?.lang || lang
@@ -146,6 +163,8 @@ async function audition(button, lang, config, say) {
   }
 }
 
+const voiceServiceName = (id, name) => id === 'custom' ? '自定义朗读服务' : name
+
 function setupSpeechSettings(local) {
   const pane = $('#stab-audio')
   let poll,
@@ -159,6 +178,9 @@ function setupSpeechSettings(local) {
     <small class="sub" id="sysVoiceHint" hidden></small></div>
     <div>${label('设备中文音色', '<select id="sysVoiceZh" aria-describedby="sysVoiceZhHint"></select>')}
     <small class="sub" id="sysVoiceZhHint" hidden></small></div></div>`
+  const canListen = !!window.speechSynthesis?.speak && typeof SpeechSynthesisUtterance === 'function'
+  const previews = `<button type="button" class="chip" id="ttsTestBtn">${icon('Volume2', 15)}试听英文</button>
+    <button type="button" class="chip" id="ttsTestZh">${icon('Volume2', 15)}试听中文</button>`
   const appearance = `<div class="voicePair voiceAppearance">
     ${label(
       '朗读语速',
@@ -195,7 +217,7 @@ function setupSpeechSettings(local) {
       '朗读服务',
       '<select id="ttsProvider">' +
         opt(
-          engines.map((p) => [p.id, p.name]),
+          engines.map((p) => [p.id, voiceServiceName(p.id, p.name)]),
           ttsState.provider,
         ) +
         '</select>',
@@ -213,11 +235,15 @@ function setupSpeechSettings(local) {
     </div>
     <div id="ttsStatus" role="status"></div>
     <div class="voiceFooter">
-      <button type="button" class="chip" id="ttsTestBtn">${icon('Volume2', 15)}试听英文</button>
-      <button type="button" class="chip" id="ttsTestZh">${icon('Volume2', 15)}试听中文</button>
+      ${previews}
       <button type="button" class="primary" id="ttsSaveBtn">保存朗读设置</button>
     </div></div>${appearance}`
-      : `<p class="sub">${local ? '未能获取朗读服务，请重新打开设置。' : '当前使用电脑端的' + esc(ttsState.name) + '。设备语音作为备用。'}</p>${device}${appearance}`
+      : `<p class="sub">${local ? '未能获取朗读服务，请重新打开设置。' : ttsState.provider === 'system'
+        ? (canListen ? '这里选择的音色只用于这台设备。' : '当前浏览器不支持设备朗读，请用系统浏览器打开，或在电脑上准备整本音频。')
+        : '优先使用电脑上的' + esc(voiceServiceName(ttsState.provider, ttsState.name)) + '。' + (canListen ? '下方可试听这台设备的备用音色。' : '')}</p>
+        ${canListen ? device + '<div class="voiceFooter devicePreview">' + previews + '</div><div id="ttsStatus" role="status"></div>' : ''}
+        ${appearance}
+        ${local ? '' : '<p class="companionHelp">' + icon('Monitor', 18) + '<span>在电脑上选择备课助手并生成讲稿。手机和平板无需安装助手，保持电脑开启即可陪读。</span></p>'}`
   refreshVoiceOptions()
   $('#themeSelect').onchange = (e) => {
     state.theme = e.target.value
@@ -230,11 +256,22 @@ function setupSpeechSettings(local) {
     if (await save(true)) notice('朗读语速已保存')
   }
   if (!local || !engines.length) {
+    if (!canListen) return
+    speechPaneCleanup = stopPreview
+    const status = $('#ttsStatus')
+    const preview = (button, lang) => audition(button, lang, {
+      provider: 'system', style, voice: $('#sysVoiceSelect').value, voiceZh: $('#sysVoiceZh').value,
+    }, (msg, cls = '') => { status.textContent = msg; status.className = cls })
+    $('#ttsTestBtn').onclick = e => preview(e.currentTarget, 'en-US')
+    $('#ttsTestZh').onclick = e => preview(e.currentTarget, 'zh-CN')
     for (const [id, key] of [
       ['#sysVoiceSelect', 'ttsVoice'],
       ['#sysVoiceZh', 'ttsVoiceZh'],
     ]) {
       $(id).addEventListener('change', (e) => {
+        stopPreview()
+        status.textContent = ''
+        if (!local) return rememberCompanionVoice(key, e.target.value)
         state[key] = e.target.value
         save()
       })
@@ -339,11 +376,14 @@ function setupSpeechSettings(local) {
       same = id === ttsState.provider
     const system = id === 'system'
     $('#sysVoiceWrap').hidden = !system
-    const missing = same && meta.requiresKey && !ttsState.ready
+    const missing = meta.requiresKey && (!same || !ttsState.ready)
+    const advanced = meta.requiresKey || id === 'custom'
     $('#voiceNote').textContent =
+      advanced ? (missing ? '请先打开高级设置连接此服务。已有音频仍可播放。' : '') +
+        '朗读文字将交给' + voiceServiceName(id, meta.name) + '处理，可能消耗账号额度。' :
       (ttsState.packs?.[id]?.installed && id === 'qwen'
         ? '已准备好。文字在本机合成，断网也能用。'
-        : meta.note) + (missing ? ' 已有音频仍可播放。' : '')
+        : meta.note)
     const input = (title, selector, placeholder, value = '', type = 'text') =>
       label(
         title,
@@ -373,16 +413,12 @@ function setupSpeechSettings(local) {
             same ? ttsState.endpoint : '',
           )
         : ''
-    area.innerHTML = system
-      ? ''
-      : url +
-        (key
-          ? '<div class="' + (region || model ? 'voicePair' : '') + '">' + region + model + key + '</div>'
-          : '') +
-        '<div class="voicePair">' +
-        field(meta, false, same) +
-        field(meta, true, same) +
-        '</div>'
+    const voices = system ? '' : '<div class="voicePair">' + field(meta, false, same) + field(meta, true, same) + '</div>'
+    const manualVoices = !meta.voices.length
+    area.innerHTML = (advanced ? '<details class="voiceAdvanced"><summary>高级设置</summary><div><p class="sub">' +
+      esc(meta.note) + '</p>' + url + '<div class="' + (region || model ? 'voicePair' : '') + '">' +
+      region + model + key + '</div>' + (manualVoices ? voices : '') + '</div></details>' : '') +
+      (manualVoices ? '' : voices)
     for (const suffix of ['', 'Zh']) {
       const picker = $('#ttsVoicePick' + suffix),
         manual = $('#ttsVoiceManual' + suffix)
@@ -425,9 +461,22 @@ function setupSpeechSettings(local) {
         say('')
       }),
   )
-  playEnglish.onclick = () => audition(playEnglish, 'en-US', payload(), say)
-  playChinese.onclick = () => audition(playChinese, 'zh-CN', payload(), say)
+  function needsConnection() {
+    const details = area.querySelector('.voiceAdvanced')
+    if (!details || details.open) return false
+    const meta = engines.find(p => p.id === select.value)
+    const missing = (meta.requiresKey && !(select.value === ttsState.provider && ttsState.hasKey) && !read('#ttsKey')) ||
+      (select.value === 'custom' && !read('#ttsEndpoint')) || (select.value === 'azure' && !read('#ttsRegion'))
+    if (!missing) return false
+    details.open = true
+    details.querySelector('input:not([hidden])')?.focus()
+    say('请先完成朗读服务的连接设置。')
+    return true
+  }
+  playEnglish.onclick = () => { if (!needsConnection()) return audition(playEnglish, 'en-US', payload(), say) }
+  playChinese.onclick = () => { if (!needsConnection()) return audition(playChinese, 'zh-CN', payload(), say) }
   saveButton.onclick = async () => {
+    if (needsConnection()) return
     stopPreview()
     const data = payload()
     saveButton.disabled = true
@@ -441,7 +490,7 @@ function setupSpeechSettings(local) {
       }
       if (!disposed) {
         draw()
-        say('已启用' + ttsState.name, 'good')
+        say('已启用' + voiceServiceName(ttsState.provider, ttsState.name), 'good')
       }
     } catch (err) {
       say(err.message, 'bad')
@@ -588,7 +637,7 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
   }
   function useDevice(item) {
     if (signal.aborted) return
-    if (!window.speechSynthesis) {
+    if (!window.speechSynthesis?.speak || typeof SpeechSynthesisUtterance !== 'function') {
       stopSound()
       return notice('当前浏览器不支持设备朗读')
     }
@@ -694,7 +743,7 @@ async function openBookAudio() {
     '整本语音',
     `<div class="narration">
     <div class="narrationTop">
-      <div><strong>${esc(b.name)}</strong><small>${esc(ttsState.name)} · ${esc(ttsState.styles?.[ttsState.style]?.label || '自然讲述')}</small></div>
+      <div><strong>${esc(b.name)}</strong><small>${esc(voiceServiceName(ttsState.provider, ttsState.name))} · ${esc(ttsState.styles?.[ttsState.style]?.label || '自然讲述')}</small></div>
       ${ib('settings:audio', 'Settings', '调整朗读设置', 18)}
     </div>
     <div class="voiceOverview">

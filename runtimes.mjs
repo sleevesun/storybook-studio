@@ -1,7 +1,8 @@
 // 本机 Agent 适配器注册表（跨 macOS / Windows / Linux）。
 // 每个运行时只声明发现方式和传输协议，调用循环由 local-cli.mjs 统一处理。
-import { dirname, isAbsolute, join } from 'node:path'
+import { isAbsolute, join, posix, win32 } from 'node:path'
 import { homedir, platform } from 'node:os'
+import { doubao } from './doubao.mjs'
 
 const isWin = platform() === 'win32'
 const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
@@ -12,16 +13,27 @@ const windowsRoots = isWin ? [...new Set([
 
 // 桌面程序只用于识别安装状态，不能当作同名 CLI 启动。
 const winApps = (name, ...parts) => windowsRoots.map(root => ({ name, path: join(root, ...parts) }))
+// Mac 同时支持为所有用户安装和只安装在个人的应用程序目录。
+export function macApps(home, name, ...bundles) {
+  return ['/Applications', posix.join(home, 'Applications')].flatMap(root =>
+    bundles.map(bundle => ({ name, path: posix.join(root, bundle + '.app') })))
+}
+const mac = (name, ...bundles) => platform() === 'darwin' ? macApps(homedir(), name, ...bundles) : []
+const macTools = (name, tool) => mac(name, name).map(app => join(app.path, 'Contents', 'Resources', tool))
 const workBuddyApps = isWin ? [
   ...winApps('WorkBuddy', 'WorkBuddy', 'WorkBuddy.exe'),
   ...winApps('WorkBuddy AI', 'WorkBuddyAI', 'WorkBuddyAI.exe'),
-] : [{ name: 'WorkBuddy', path: '/Applications/WorkBuddy.app' }]
-export const workBuddyBundles = isWin ? workBuddyApps.map(app => {
-  const root = join(dirname(app.path), 'resources', 'app.asar.unpacked', 'cli')
+] : [...mac('WorkBuddy', 'WorkBuddy'), ...mac('WorkBuddy AI', 'WorkBuddy AI', 'WorkBuddyAI')]
+export function buddyBundle(app, os) {
+  const path = os === 'win32' ? win32 : posix
+  const resources = os === 'win32' ? path.join(path.dirname(app.path), 'resources')
+    : path.join(app.path, 'Contents', 'Resources')
+  const root = path.join(resources, 'app.asar.unpacked', 'cli')
   return {
-    app, entry: join(root, 'bin', 'codebuddy'), module: join(root, 'dist', 'codebuddy-lite-wb.mjs'),
+    app, entry: path.join(root, 'bin', 'codebuddy'), module: path.join(root, 'dist', 'codebuddy-lite-wb.mjs'),
   }
-}) : []
+}
+export const workBuddyBundles = workBuddyApps.map(app => buddyBundle(app, platform()))
 export const workBuddyBundleFor = exe => workBuddyBundles.find(bundle => bundle.entry === exe)
 
 const define = (id, name, bins, models, options = {}) => ({
@@ -43,9 +55,10 @@ export const runtimeDefinitions = [
     imageTransport: 'file',
     authHint: '使用 Codex CLI 的登录态。可以在终端运行 codex login 检查。',
     authCommand: 'codex login',
+    desktopApps: isWin ? winApps('Codex', 'Codex', 'Codex.exe') : mac('Codex', 'Codex'),
     extraPaths: isWin
       ? [join(localAppData, 'Programs', 'Codex', 'resources', 'codex.exe')]
-      : ['/Applications/Codex.app/Contents/Resources/codex'],
+      : macTools('Codex', 'codex'),
   }),
   define('claude', 'Claude Code', ['claude'], ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'], {
     transport: 'claude-stream-json',
@@ -53,6 +66,7 @@ export const runtimeDefinitions = [
     imageTransport: 'inline',
     authHint: '使用 Claude Code CLI 的登录态。若尚未登录，可在终端运行 claude 完成授权。',
     authCommand: 'claude',
+    desktopApps: isWin ? winApps('Claude', 'Claude', 'Claude.exe') : mac('Claude', 'Claude'),
   }),
   define('gemini', 'Gemini CLI', ['gemini'], ['gemini-3-flash-preview', 'gemini-2.5-pro', 'gemini-2.5-flash'], {
     modelDiscovery: 'gemini',
@@ -60,7 +74,14 @@ export const runtimeDefinitions = [
     authHint: '使用 Gemini CLI 的登录态。首次使用请在终端完成 Gemini 登录。',
     authCommand: 'gemini',
   }),
-  // CodeBuddy CLI 采用 Claude Code 兼容的 stream-json。WorkBuddy 桌面端是独立入口。
+  // 明确选择 WorkBuddy 时只使用通过检查的内置入口。旧 buddy 配置继续沿用原查找顺序。
+  define('workbuddy', 'WorkBuddy', [], [], {
+    transport: 'claude-stream-json',
+    modelDiscovery: 'buddy',
+    imageTransport: 'inline',
+    desktopApps: workBuddyApps,
+    authHint: '使用 WorkBuddy 随附的 CodeBuddy 组件，账号授权以试备课结果为准。',
+  }),
   define('buddy', 'CodeBuddy CLI', ['codebuddy', 'cbc'], ['glm-5.4', 'kimi-k3.1-pro', 'minimax-m4'], {
     transport: 'claude-stream-json',
     modelDiscovery: 'buddy',
@@ -70,7 +91,7 @@ export const runtimeDefinitions = [
     desktopApps: workBuddyApps,
     extraPaths: isWin
       ? workBuddyBundles.flatMap(({ entry }) => [entry + '.cmd', entry + '.exe'])
-      : ['/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'],
+      : [],
   }),
   define('workbuddy-desktop', 'WorkBuddy 桌面端', [], [], {
     transport: 'desktop-bridge',
@@ -82,45 +103,47 @@ export const runtimeDefinitions = [
   define('doubao', '豆包工作 · Doubao CLI', ['doubao'], [], {
     cliName: 'Doubao CLI',
     modelDiscovery: 'doubao',
+    authCommand: 'doubao login',
+    extraPaths: [doubao.native, doubao.managed].filter(Boolean),
     desktopApps: isWin ? [
       { name: '豆包工作', path: join(localAppData, 'DoubaoWork', 'Application', 'DoubaoWork.exe') },
       ...winApps('豆包工作', 'DoubaoWork', 'Application', 'DoubaoWork.exe'),
       ...winApps('豆包工作', 'DoubaoWork', 'DoubaoWork.exe'),
-    ] : [],
+    ] : mac('豆包工作', 'DoubaoWork', 'Doubao Work', '豆包工作'),
   }),
   define('qwen', '通义千问 · Qwen Code', ['qwen'], ['qwen3-vl-plus', 'qwen3-vl-flash', 'qwen3.6-plus'], {
     cliName: 'Qwen Code',
     modelDiscovery: 'qwen',
-    desktopApps: winApps('通义千问', 'Qwen', 'Qwen.exe'),
+    desktopApps: isWin ? winApps('通义千问', 'Qwen', 'Qwen.exe') : mac('通义千问', 'Qwen', '千问', '通义千问'),
   }),
   define('qoder', 'Qoder CLI', ['qodercli', 'qoder'], [], {
     transport: 'qoder-print',
     modelDiscovery: 'qoder',
     imageTransport: 'file',
-    desktopApps: winApps('Qoder', 'Qoder', 'Qoder.exe'),
+    desktopApps: isWin ? winApps('Qoder', 'Qoder', 'Qoder.exe') : mac('Qoder', 'Qoder'),
   }),
   define('kimi', 'Kimi Code', ['kimi'], ['kimi-k2.5'], {
-    desktopApps: winApps('Kimi', 'Kimi', 'Kimi.exe'),
+    desktopApps: isWin ? winApps('Kimi', 'Kimi', 'Kimi.exe') : mac('Kimi', 'Kimi'),
   }),
   define('agy', 'Antigravity', ['agy'], [], {
     modelDiscovery: 'agy',
     imageTransport: 'acp',
     authHint: '使用 Antigravity CLI 的登录态。首次使用请在终端完成登录。',
     authCommand: 'agy login',
-    desktopApps: winApps('Antigravity', 'Antigravity', 'Antigravity.exe'),
+    desktopApps: isWin ? winApps('Antigravity', 'Antigravity', 'Antigravity.exe') : mac('Antigravity', 'Antigravity'),
   }),
   define('opencode', 'OpenCode', ['opencode'], [], {
     modelDiscovery: 'opencode',
-    desktopApps: winApps('OpenCode', 'OpenCode', 'OpenCode.exe'),
+    desktopApps: isWin ? winApps('OpenCode', 'OpenCode', 'OpenCode.exe') : mac('OpenCode', 'OpenCode'),
   }),
   define('ollama', 'Ollama · 本机模型', ['ollama'], [], {
     cliName: 'Ollama CLI',
     modelDiscovery: 'ollama',
     imageTransport: 'local',
-    desktopApps: winApps('Ollama', 'Ollama', 'ollama app.exe'),
+    desktopApps: isWin ? winApps('Ollama', 'Ollama', 'ollama app.exe') : mac('Ollama', 'Ollama'),
     extraPaths: isWin
       ? windowsRoots.map(root => join(root, 'Ollama', 'ollama.exe'))
-      : ['/Applications/Ollama.app/Contents/Resources/ollama'],
+      : macTools('Ollama', 'ollama'),
   }),
 ]
 

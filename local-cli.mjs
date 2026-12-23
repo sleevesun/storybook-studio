@@ -1,11 +1,11 @@
 import { spawn, execFile } from 'node:child_process'
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { localEndpoint } from './endpoints.mjs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { tools, cliCommand, executable, ServiceError, safeEnv, claudeScope } from './catalog.mjs'
+import { tools, cliCommand, executable, removeToolTemp, ServiceError, safeEnv, claudeScope } from './catalog.mjs'
 import { failure, serviceFailure } from './model-errors.mjs'
 import { runtimeById } from './runtimes.mjs'
 
@@ -73,7 +73,7 @@ export function requestText({ prompt, schema }) {
 
 const maxChars = 12 * 1024 * 1024
 
-function launch(exe, args, cwd, env, signal, id) {
+export function launch(exe, args, cwd, env, signal, id) {
   signal.throwIfAborted()
   const child = spawn(...cliCommand(exe, args, {
     cwd,
@@ -197,7 +197,7 @@ async function printMode(req, c, exe, dir, files) {
       ...(id === 'claude' ? claudeScope : ['--setting-sources', 'project']),
       '--no-session-persistence',
     ]
-    if (id === 'buddy' && req.onActivity) args.push('--include-partial-messages', '--effort', 'minimal')
+    if (runtimeById[id].modelDiscovery === 'buddy' && req.onActivity) args.push('--include-partial-messages', '--effort', 'minimal')
     const content = [
       ...req.images.map((b) => ({
         type: 'image',
@@ -214,7 +214,7 @@ async function printMode(req, c, exe, dir, files) {
     if (stdout.length + s.length > maxChars) proc.stop()
     else stdout += s
   }
-  if (id === 'buddy' && req.onActivity) {
+  if (runtimeById[id].modelDiscovery === 'buddy' && req.onActivity) {
     const lines = createInterface({ input: proc.child.stdout })
     lines.on('line', (line) => {
       let msg
@@ -445,6 +445,6 @@ export async function localModel(req, config) {
     }
     return await acpMode(req, config, exe, dir)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await removeToolTemp(dir)
   }
 }

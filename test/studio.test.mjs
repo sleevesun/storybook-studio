@@ -510,6 +510,49 @@ test('自定义模型支持本机代理、/v1 自动补全与重启后记住已�
   assert.equal(verifyCount, 1)
 })
 
+test('扫码优先使用家庭网络，可切换地址且不打断陪读，刷新配对码才使旧连接失效', async t => {
+  const ip = address => ({ address, family: 'IPv4', internal: false })
+  const nets = {
+    'vEthernet (WSL)': [ip('192.168.1.4')],
+    '以太网': [ip('172.16.1.20')],
+    'Wi-Fi': [ip('10.0.1.7'), { ...ip('::1'), family: 'IPv6' }],
+    lo: [{ ...ip('127.0.0.1'), internal: true }],
+    utun1: [ip('10.0.1.7')],
+  }
+  let current = nets
+  const server = studio({ lanPort: 0, networks: () => current })
+  t.after(() => server.shutdown())
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  const root = 'http://127.0.0.1:' + server.address().port
+  const info = index => fetch(root + '/api/lan?index=' + index).then(r => r.json())
+  const first = await server.startLan()
+  assert.deepEqual(first.urls.map(url => new URL(url).hostname), ['10.0.1.7', '172.16.1.20', '192.168.1.4'])
+  const host = 'http://127.0.0.1:' + first.port
+  const pair = await fetch(host + '/?pair=' + first.pin, { redirect: 'manual' })
+  const headers = { Cookie: pair.headers.get('set-cookie').split(';')[0] }
+  const check = () => fetch(host + '/api/status', { headers }).then(r => r.status)
+  assert.equal(await check(), 200)
+  for (const index of [1, 2, 0, -1, 4, 'other']) {
+    const next = await info(index)
+    const selected = index === 1 || index === 2 ? index : 0
+    assert.equal(next.addressIndex, selected)
+    assert.ok(next.pairUrl === first.urls[selected] + '/?pair=' + first.pin)
+    assert.ok(next.qrSvg === qrSvg(next.pairUrl))
+    assert.equal(await check(), 200)
+  }
+  current = {}
+  const offline = await info(1)
+  assert.ok(!offline.qrSvg && !offline.pairUrl && offline.pin === first.pin)
+  current = { utun8: [ip('192.168.1.4')], en0: [ip('10.0.1.7')] }
+  assert.deepEqual((await info(0)).urls, [first.urls[0], first.urls[2]])
+  const rotate = await fetch(root + '/api/lan', {
+    method: 'POST', headers: { Origin: root, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'rotate', index: 1 }),
+  })
+  assert.equal((await rotate.json()).addressIndex, 1)
+  assert.equal(await check(), 401)
+})
+
 test('TTS 配置校验、MP3 本地缓存命中与局域网陪读配对鉴权边界', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'studio-lan-tts-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -618,6 +661,15 @@ test('TTS 配置校验、MP3 本地缓存命中与局域网陪读配对鉴权边
   }
 
   assert.equal((await fetch(lanBase + '/api/catalog', { headers: { Cookie: cookie } })).status, 403)
+  assert.deepEqual(await (await fetch(lanBase + '/api/status', { headers: { Cookie: cookie } })).json(),
+    { app: 'storybook-studio', isLocal: false })
+  assert.equal((await fetch(lanBase + '/api/models/workbuddy', { headers: { Cookie: cookie } })).status, 403)
+  for (const [provider, action] of [['doubao', 'install'], ['doubao', 'login'], ['buddy', 'login']]) {
+    assert.equal((await fetch(lanBase + '/api/assistant/setup', {
+      method: 'POST', headers: { Origin: lanBase, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, action, confirm: true }),
+    })).status, 403)
+  }
   assert.equal(
     (await fetch(lanBase + '/api/provider', {
       method: 'POST',

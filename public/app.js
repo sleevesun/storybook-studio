@@ -114,11 +114,11 @@ function art(b, i, extra = '') {
 
 function renderHeader() {
   return `<header><div class="top wrap"><div class="brand">${logo}<span>绘本搭子</span></div>
- <nav aria-label="主导航">${btn('library', icon('LibraryBig', 19) + '<span>绘本馆</span>', view === 'library' ? 'active' : '', '', view === 'library' ? 'aria-current="page"' : '')}${btn('work', icon('BookOpen', 19) + '<span>备课台</span>', view === 'work' ? 'active' : '', '', view === 'work' ? 'aria-current="page"' : '')}</nav>
+ <nav aria-label="主导航">${btn('library', icon('LibraryBig', 19) + '<span>绘本馆</span>', view === 'library' ? 'active' : '', '', view === 'library' ? 'aria-current="page"' : '')}${btn('work', icon('BookOpen', 19) + '<span>' + (provider.isLocal ? '备课台' : '讲稿') + '</span>', view === 'work' ? 'active' : '', '', view === 'work' ? 'aria-current="page"' : '')}</nav>
  <div class="grow"></div>
  <span id="jobSlot">${jobBadge()}</span>
  ${serviceButton()}
- ${provider.isLocal ? ib('lan', 'QrCode', '手机 / Pad 局域网陪读', 20, 'lanBtn') : ''}
+ ${provider.isLocal ? ib('lan', 'QrCode', '手机和平板陪读', 20, 'lanBtn') : ''}
  ${ib('settings', 'Settings', '设置', 20, 'settings')}
  <span class="divider"></span>${btn('profile', '<span class="avatar" aria-hidden="true"></span><span class="name">' + esc(state.name) + '</span><span class="age">' + age() + '</span>' + icon('ChevronDown', 15), 'profile', '家庭档案')}</div></header>`
 }
@@ -222,7 +222,7 @@ function content(p) {
       icon(tab === 1 ? 'ImagePlus' : 'MessageCircleQuestion', 32) +
       '<h2>为这一页补充' +
       tabs[tab] +
-      '</h2><p>整本备课后会自动生成，也可点击本页编辑自行填写。</p><div class="row">' +
+      '</h2><p>' + (provider.isLocal ? '整本备课后会自动生成，也可点击本页编辑自行填写。' : '可在电脑上生成整本讲稿，也可以在这里编辑本页。') + '</p><div class="row">' +
       btn('edit', '编辑本页', 'ghost') +
       btn('tab:3', '写笔记', 'ghost') +
       '</div></div>'
@@ -237,7 +237,7 @@ function content(p) {
   const orig = !p.original && (p.generated || book.lang === '无字') ? '' :
     '<details class="sourceText"><summary>绘本原文</summary><div class="questionRow"><div><p>' + esc(p.original || '还没有填写原文') +
     '</p>' + translated(p.original,p.coach?.originalZh) + '</div>' + (p.original ? phraseActions('original',p.original):'') + '</div></details>'
-  const body = blank ? '<div class="empty"><p>可以生成整本讲稿，或先手写这一页。</p>' +
+  const body = blank ? '<div class="empty"><p>' + (provider.isLocal ? '可以生成整本讲稿，或先手写这一页。' : '请在电脑上打开这本书，点「整本备课」。也可以在这里先手写这一页。') + '</p>' +
     (provider.isLocal ? primary('plan:'+books.indexOf(book),'整本备课','Sparkles'):'') +
     btn('edit','手写本页','chip') + '</div>' :
     (mode==='full' ? parentCue(p):'') + guidedLines(p) +
@@ -289,7 +289,7 @@ function VariantB() {
     .join('')}</aside><div>${book.pages
     .map((s, i) => {
       const p = page(i)
-      return `<article id="story${i}">${btn('open:' + i, art(book, i), 'crop', '打开第 ' + (i + 1) + ' 页')}<div><h3>${i + 1} · ${esc(p.title)}</h3>${shortPreview(p,true)}<small>${esc(p.bridge)}</small><div class="row">${btn('open:' + i, '本页备课' + icon('ArrowUpRight', 16), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></div></article>`
+      return `<article id="story${i}">${btn('open:' + i, art(book, i), 'crop', '打开第 ' + (i + 1) + ' 页')}<div><h3>${i + 1} · ${esc(p.title)}</h3>${shortPreview(p,true)}<small>${esc(p.bridge)}</small><div class="row">${btn('open:' + i, (provider.isLocal ? '本页备课' : '本页讲稿') + icon('ArrowUpRight', 16), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></div></article>`
     })
     .join('')}</div></div>`
 }
@@ -298,14 +298,14 @@ function VariantC() {
   return `<div class="grid storyboard">${book.pages
     .map((s, i) => {
       const p = page(i)
-      return `<article class="scene ${i === idx ? 'chosen' : ''}">${btn('open:' + i, art(book, i) + '<b>' + (i + 1) + ' · ' + esc(p.title) + '</b>' + shortPreview(p,false), 'cardMain', '打开第 ' + (i + 1) + ' 页')}<div class="row">${btn('open:' + i, '本页备课' + icon('ArrowUpRight', 15), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></article>`
+      return `<article class="scene ${i === idx ? 'chosen' : ''}">${btn('open:' + i, art(book, i) + '<b>' + (i + 1) + ' · ' + esc(p.title) + '</b>' + shortPreview(p,false), 'cardMain', '打开第 ' + (i + 1) + ' 页')}<div class="row">${btn('open:' + i, (provider.isLocal ? '本页备课' : '本页讲稿') + icon('ArrowUpRight', 15), 'chip')}${ib('edit:' + i, 'PenLine', '编辑讲稿')}</div></article>`
     })
     .join('')}</div>`
 }
 
 function layoutPicker() {
   return (
-    '<div class="layouts" role="group" aria-label="备课布局">' +
+    '<div class="layouts" role="group" aria-label="讲稿布局">' +
     Object.entries(modes)
       .map(([v, t]) =>
         btn(
@@ -353,7 +353,7 @@ function library() {
           </div>
           <small>${esc(b.lang)}绘本 · ${b.pages.length} 页 · ${statusText}</small>
           <div class="shelfActions">
-            ${btn('book:' + i, '打开备课', 'chip')}
+            ${btn('book:' + i, provider.isLocal ? '打开备课' : '查看讲稿', 'chip')}
             ${btn('readbook:' + i, icon('Play', 13) + '陪读', 'chip accentChip')}
             <div class="grow"></div>
             ${btn('export:' + i, icon('Printer', 15), 'iconbtn', '导出 / 打印小抄')}
@@ -383,7 +383,9 @@ function reader() {
     '<main data-swipe><div class="readpic">'+btn('zoom',art(book,idx),'expand','放大书页')+'</div><article>'+
     (full ? rereadCue(p) + parentCue(p):'') +
     (allowOriginal && state.showOriginal ? '<div class="readOriginal"><small>绘本原文</small><p>'+esc(p.original)+'</p>'+translated(p.original,p.coach?.originalZh)+'</div>':'')+
-    guidedLines(p,true) + (items?'<div class="row wrapRow">'+items+'</div>':'') +
+    (!provider.isLocal && !p.line.trim() && !p.original?.trim()
+      ? '<p class="companionHelp">这页还没有讲稿。可以先看图讲故事，也可以在电脑上打开这本书，点「整本备课」。</p>'
+      : guidedLines(p,true)) + (items?'<div class="row wrapRow">'+items+'</div>':'') +
     (extraContent?'<div class="more">'+extraContent+'</div>':'') + bridgeBox(p,mode) +
     (full && p.note ? '<p class="mynote">'+esc(p.note)+'</p>':'') +
     '</article></main><footer>'+a[0]+'<span>'+(idx+1)+' / '+book.pages.length+'</span>' +
@@ -392,8 +394,9 @@ function reader() {
 
 function render(reset = false) {
   document.documentElement.dataset.theme = state.theme
+  document.documentElement.dataset.client = provider.isLocal ? 'desktop' : 'companion'
   document.title =
-    (view === 'library' ? '绘本馆' : book.name + ' · ' + (view === 'read' ? '陪读' : '备课台')) +
+    (view === 'library' ? '绘本馆' : book.name + ' · ' + (view === 'read' ? '陪读' : provider.isLocal ? '备课台' : '讲稿')) +
     ' · 绘本搭子'
   root.innerHTML =
     view === 'read'
@@ -533,9 +536,12 @@ function closeModal(force = false) {
       }
     }
   }
+  const restore = panel === 'settings' && !force ? returnToPrep : null
   if (panel === 'practice') endPractice()
   if (panel === 'settings') {
+    returnToPrep = null
     testController?.abort()
+    testController = null
     speechPaneCleanup?.()
     speechPaneCleanup = null
   }
@@ -565,6 +571,7 @@ function closeModal(force = false) {
   panel = ''
   modal.close()
   modal.innerHTML = ''
+  restore?.()
 }
 
 function popup(type, title, body, ok, wide = false) {
@@ -732,10 +739,10 @@ function prepPlan(i) {
  <div class="summary prepare">${art(b, b.cover)}<div><h2>${esc(b.name)}</h2><small>${esc(b.lang)}绘本 · ${b.pages.length} 页</small><p>给 ${esc(state.name)} · ${age()} 讲故事</p></div></div>
  ${
    resumeReady
-     ? `<div class="resumeBanner"><span>${esc(b.prepResume.model)} 已保存 ${b.prepResume.pages?.length || 0} / ${b.pages.length} 页讲稿。</span>${
+     ? `<div class="resumeBanner"><span>已保存 ${b.prepResume.pages?.length || 0} / ${b.pages.length} 页讲稿。</span>${
          resumeMatches(b, pre)
            ? btn('resumebook:' + i, '按上次讲法继续', 'primary compactBtn')
-           : '<span>模型、家庭档案或共读进度已变化。恢复原设置可继续，也可按当前设置重新生成。</span>'
+           : '<span>备课助手、家庭档案或共读进度已变化。恢复原设置可继续，也可按当前设置重新生成。</span>'
        }</div>`
      : b.prepResume && !resumeReady
        ? '<p class="sub">旧版进度缺少家长讲法，请重新生成。完成前会保留原讲稿。</p>'
@@ -783,7 +790,7 @@ function prepPlan(i) {
    .join('')}</div>
  ${label('补充要求（选填）', '<textarea maxlength="400" rows="2" name="preference" placeholder="比如，重点讲角色的心情，多用重复句。">' + esc(pre.preference) + '</textarea>')}
  ${scopeHint()}<p class="sub">每批完成后自动保存进度。手动编辑与笔记会保留。</p>`,
-    (resumeReady ? '重新生成 ' : '生成 ') + b.pages.length + ' 页讲稿',
+    canPrepare() ? (resumeReady ? '重新生成 ' : '生成 ') + b.pages.length + ' 页讲稿' : '选择备课助手',
   )
 }
 
@@ -1297,6 +1304,7 @@ modal.addEventListener('submit', async (e) => {
 })
 
 async function submitForm(kind, f) {
+  if (kind === 'settings') return
   if (kind === 'reconnect') return reconnectCompanion(f.pin)
   if (kind === 'assist') {
     const b = books[+f.book]
@@ -1981,6 +1989,7 @@ function closeWarning() {
   if (writingBooks || switchingShelf) return '正在写入书库，建议等保存完成后再退出。'
   if (unsaved.size || (savedState && saveStatus !== 'saved')) return '有修改未能写入书库，请返回工作台重试保存。'
   if (job) return '备课还在进行。退出后只保留已保存的进度。'
+  if (testController) return '正在设置备课助手。退出会中断这次操作。'
   if (modalDirty || preview || draft?.pages?.length || pendingFiles) return '还有未确认的修改，退出后这些内容将丢失。'
   return ''
 }
@@ -1989,7 +1998,11 @@ async function prepareForClose() {
   if (savedState) {
     await Promise.race([flushState(), new Promise((resolve) => setTimeout(resolve, 5000))])
   }
-  return closeWarning()
+  // Mac 关闭主窗口会结束本机服务。Windows 只关闭浏览器时仍可继续陪读。
+  const warning = closeWarning()
+  if (!provider.isLocal || !provider.lanEnabled) return warning
+  return [warning, '手机陪读已开启。退出会断开手机和平板的连接。如需继续陪读，请返回工作台并最小化窗口。']
+    .filter(Boolean).join('\n')
 }
 
 window.addEventListener('focus', refreshCompanion)
