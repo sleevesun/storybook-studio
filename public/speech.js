@@ -53,6 +53,7 @@ async function speechRequest(route, body, signal, scope = shelfId) {
     signal,
   })
   if (!res.ok) {
+    checkPairing(res)
     const msg = await res.json().catch(() => ({}))
     throw Error(msg.error || '语音服务暂时不可用')
   }
@@ -505,10 +506,16 @@ function highlightSpokenLine(role = '') {
   })
   if (!role) return
   const key = role === 'bridge' ? 'speak:bridge' : 'speakline:' + (view === 'read' ? 'r' : 'w') + role
-  const el = $('[data-do="' + key + '"]')
+  const el = role === 'bridge' && view === 'read'
+    ? $('.reader .turnCue .questionRow p, .reader .bridge')
+    : $('[data-do="' + key + '"]')
   if (el) {
     el.classList.add('currentNarration')
     el.setAttribute('aria-current', 'true')
+    if (view === 'read' && !modal.open) {
+      const row = el.closest('.phraseRow, .questionRow') || el
+      row.scrollIntoView({ block: 'nearest' })
+    }
   }
 }
 
@@ -526,6 +533,7 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
         ? [{ text, lang: customLang || detectTextLang(text, fallback), unit: source.unit || speechUnit(id) }]
         : []
   if (!items.length) return notice('先为这一页写一段讲稿')
+  if (view === 'read' && !modal.open) $('#toast').classList.remove('visible')
   const controller = (ttsAbort = new AbortController())
   const { signal } = controller
   const scope = shelfId,

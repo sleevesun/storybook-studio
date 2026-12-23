@@ -81,4 +81,5 @@
 }
 
 .guidedLines .currentNarration,
-.turnCue button.currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }
+.turnCue .currentNarration,
+.reader .bridge.currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }

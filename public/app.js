@@ -1132,6 +1132,10 @@ modal.addEventListener('input', () => {
 })
 
 function loadSnapshot(data, background = false) {
+  const previousPage = background && view === 'read' && pageKey()
+  if (!savedState && !provider.isLocal && !params.has('book') && !params.has('view') && !params.has('variant')) {
+    view = 'library'
+  }
   const switching = Boolean(shelfId && data.shelfId !== shelfId)
   if (switching) {
     stopSound()
@@ -1163,9 +1167,11 @@ function loadSnapshot(data, background = false) {
   book = books.find((b) => b.id === id) || books[0]
   if (background && oldId !== book.id) view = 'library'
   idx = positionOf(book)
+  const pageChanged = previousPage && previousPage !== pageKey()
+  if (pageChanged) readMore = ''
   if (lastEdit && lastEdit.key !== pageKey()) lastEdit = null
   markPersistence('saved')
-  render()
+  render(pageChanged)
 }
 
 async function reloadShelfFromDisk() {
@@ -1181,8 +1187,9 @@ async function reloadShelfFromDisk() {
 
 let checkingShelf = false
 function canRefreshShelf() {
-  return !document.hidden && !modal.open && !job && !preview && !switchingShelf && !writingBooks && !speakId &&
-    !unsaved.size && !saving && saveStatus === 'saved' && document.activeElement?.id !== 'note'
+  return !document.hidden && !modal.open && !job && !preview && !switchingShelf && !writingBooks &&
+    !speakId && !autoReadTimer && companionIssue !== 'pair' && !unsaved.size && !saving &&
+    saveStatus === 'saved' && document.activeElement?.id !== 'note'
 }
 
 // 空闲时只读取版本号，已有输入、对话框和正在播放的句子不被远程更新打断。
@@ -1192,20 +1199,20 @@ async function refreshCompanion() {
   const scope = shelfId, revision = shelfVersion
   try {
     const r = await fetch('/api/shelf/changes')
+    checkPairing(r)
     if (!r.ok) throw Error('请重新连接电脑端书库')
     const latest = await r.json()
     if (latest.speechRevision && latest.speechRevision !== ttsState.revision) {
       const voice = await fetch('/api/tts/status')
       if (voice.ok && canRefreshShelf()) ttsState = { ...ttsState, ...(await voice.json()) }
     }
-    if (!provider.isLocal && $('.lanChip span')) $('.lanChip span').textContent = '陪读同步中'
     if (latest.shelfId === scope && latest.version === revision) return
     const data = await readShelf()
     if (canRefreshShelf() && shelfId === scope && shelfVersion === revision) {
       loadSnapshot(data, true)
     }
   } catch {
-    if (!provider.isLocal && $('.lanChip span')) $('.lanChip span').textContent = '等待重新连接'
+    if (companionIssue !== 'pair') setCompanionIssue('offline')
   } finally {
     checkingShelf = false
   }
@@ -1216,6 +1223,7 @@ async function restoreBooks() {
     stateTools = await import('./state.mjs')
     state ||= stateTools.normalizeState()
     await Promise.all([statusRequest, ttsStatusRequest])
+    if (!provider.app) await refreshProvider()
     const data = await reloadShelfFromDisk()
     if (provider.isLocal && data.defaultShelf && books.length <= 2) {
       // 旧浏览器书籍只迁入默认书库一次，不会因为打开空目录而重复搬入。
@@ -1239,7 +1247,8 @@ async function restoreBooks() {
       }
     }
   } catch (e) {
-    if (!savedState) root.innerHTML = '<main class="wrap workspace"><p>书库暂时无法打开。</p>' + btn('settings:library', '检查书库位置', 'ghost') + '</main>'
+    if (!savedState) root.innerHTML = '<main class="wrap workspace"><p>书库暂时无法打开。</p>' +
+      (provider.isLocal ? btn('settings:library', '检查书库位置', 'ghost') : '<p>请检查电脑端是否开启陪读，以及手机连接是否正常。</p>') + '</main>'
     markPersistence('failed', e.message || '无法读取本机书库。')
   }
 }
@@ -1288,6 +1297,7 @@ modal.addEventListener('submit', async (e) => {
 })
 
 async function submitForm(kind, f) {
+  if (kind === 'reconnect') return reconnectCompanion(f.pin)
   if (kind === 'assist') {
     const b = books[+f.book]
     return prepareBook(b, { assist:true, only:f.only == null ? null : +f.only, level:b.level ?? 'auto',
@@ -1579,6 +1589,12 @@ document.addEventListener('click', async (e) => {
         render()
         notice('已保存到书库')
       }
+      break
+    case 'reconnect':
+      popup('reconnect', '重新连接电脑书库',
+        label('输入电脑端显示的 6 位配对码',
+          '<input name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autofocus required>'),
+        '重新配对')
       break
     case 'showpreview':
       showPreview()
@@ -1932,6 +1948,7 @@ document.addEventListener('keydown', (e) => {
 })
 
 let touch
+root.addEventListener('touchcancel', () => { touch = null }, { passive: true })
 root.addEventListener(
   'touchstart',
   (e) => {
@@ -1947,7 +1964,7 @@ root.addEventListener(
       dy = e.changedTouches[0].clientY - touch.clientY
     touch = null
     if (Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-      e.preventDefault()
+      if (e.cancelable) e.preventDefault()
       go(idx + (dx < 0 ? 1 : -1))
     }
   },

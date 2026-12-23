@@ -3,7 +3,7 @@ let provider = {
     model: '',
     name: '选择模型',
     ready: false,
-    isLocal: true,
+    isLocal: false,
     platform: '',
     shelfPath: '',
   },
@@ -50,10 +50,11 @@ function providerName() {
 
 function serviceButton() {
   if (!provider.isLocal) {
+    const issue = companionIssue === 'pair' ? '等待重新配对' : companionIssue ? '等待重新连接' : ''
     return (
-      '<span class="lanChip" title="已连接电脑书库，空闲时自动同步进度与笔记">' +
+      '<span class="lanChip' + (issue ? ' disconnected' : '') + '" title="' + (issue || '已连接电脑书库，空闲时自动同步进度与笔记') + '">' +
       icon('Wifi', 15) +
-      '<span>陪读同步中</span></span>'
+      '<span>' + (issue || '陪读同步中') + '</span></span>'
     )
   }
   return btn(

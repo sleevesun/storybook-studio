@@ -139,14 +139,15 @@ const pairPageHtml = (error = '') => `<!doctype html>
 <title>绘本搭子 · 连接电脑书库</title>
 <style>
   :root{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;background:#f8f8f5;color:#2b2a27}
-  @media(prefers-color-scheme:dark){:root{background:#1c1c1a;color:#f7f5eb}.card{background:#262624;border-color:#3c3c38}input{background:#1c1c1a;color:#f7f5eb;border-color:#4b4b46}}
-  body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px}
-  .card{width:min(380px,100%);background:#fff;border:1px solid #e9e8e3;border-radius:20px;padding:28px 24px;box-shadow:0 8px 30px #00000010;text-align:center}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:16px}
+  .card{width:min(420px,100%);background:#fff;border:1px solid #e9e8e3;border-radius:20px;padding:28px clamp(16px,5vw,24px);box-shadow:0 8px 30px #00000010;text-align:center}
   h1{margin:0 0 8px;font-size:22px}
   p{margin:0 0 20px;font-size:14px;line-height:1.6;color:#676862}
   input{width:100%;box-sizing:border-box;font-size:24px;letter-spacing:.35em;text-align:center;padding:12px 14px;border-radius:12px;border:1px solid #d9d8d0;background:#f8f8f5;margin-bottom:14px}
   button{width:100%;min-height:48px;border:0;border-radius:12px;background:#c9431f;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
   .err{color:#c9431f;font-size:13px;margin-bottom:12px}
+  @media(prefers-color-scheme:dark){:root{background:#1c1c1a;color:#f7f5eb}.card{background:#262624;border-color:#3c3c38}input{background:#1c1c1a;color:#f7f5eb;border-color:#4b4b46}p{color:#c5c4bc}.err{color:#ff9877}}
 </style>
 </head>
 <body>
@@ -154,7 +155,7 @@ const pairPageHtml = (error = '') => `<!doctype html>
     <h1>连接绘本搭子</h1>
     <p>请输入电脑端「手机 / Pad 陪读」界面显示的 6 位配对码，或直接扫描电脑上的二维码。</p>
     ${error ? `<div class="err">${error}</div>` : ''}
-    <input name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required autofocus />
+    <input name="pin" aria-label="6 位配对码" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required autofocus />
     <button type="submit">进入绘本馆陪读</button>
   </form>
 </body>

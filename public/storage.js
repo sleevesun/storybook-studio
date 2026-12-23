@@ -39,6 +39,7 @@ function resolveImageMime(file) {
 let stateTools, shelfId = '', shelfVersion = -1
 let savedState = null, stateTimer = null, saving = null, syncConflict = null
 let saveStatus = 'loading', saveError = '', reloadReason = '', switchingShelf = false
+let companionIssue = ''
 let writingBooks = 0
 // 同一份草稿可能多次提交。保留上传结果直到用户关闭草稿，失败时预览仍可用。
 const uploadedFiles = new WeakMap()
@@ -47,8 +48,21 @@ function shelfHeaders(scope = shelfId) {
   return { 'Content-Type': 'application/json', 'X-Shelf-Id': scope }
 }
 
+function setCompanionIssue(issue) {
+  if (provider.isLocal || issue === companionIssue) return
+  companionIssue = issue
+  refreshBadge()
+  refreshSaveStatus()
+}
+
+function checkPairing(response) {
+  if (response.status === 401) setCompanionIssue('pair')
+  else if (companionIssue === 'offline' && (response.ok || response.status === 409)) setCompanionIssue('')
+}
+
 async function readShelf() {
   const r = await fetch('/api/shelf/snapshot')
+  checkPairing(r)
   const data = await r.json()
   if (!r.ok) throw Error(data.error || '无法读取本机书库。')
   return data
@@ -69,12 +83,42 @@ function refreshSaveStatus() {
   if (note) note.textContent = saveStatus === 'saved' ? '已保存到书库' : saveStatus === 'pending' ? '保存中…' : '未保存，请重试'
   const banner = $('#saveWarning')
   if (!banner) return
-  banner.hidden = !saveError && !unsaved.size && !reloadReason
+  banner.hidden = !companionIssue && !saveError && !unsaved.size && !reloadReason
   if (banner.hidden) return
+  if (companionIssue === 'pair') {
+    const message = saveStatus === 'saved' ? '与电脑的配对已失效。' : '配对已失效，修改暂存本页。'
+    banner.innerHTML = '<span>' + message + '</span>' + btn('reconnect', '重新配对', 'chip compactChip')
+    return
+  }
+  if (companionIssue === 'offline' && !saveError && !reloadReason) {
+    banner.textContent = '电脑连接已断开，正在重连…'
+    return
+  }
   const [action, title] = reloadReason ? ['reviewreload', '查看更新']
     : syncConflict ? ['resolve', '查看冲突'] : ['resave', '重试保存']
   banner.innerHTML = '<span>' + esc(reloadReason || saveError || '讲稿还没有写入书库，请在关闭前重试。') + '</span>' +
     btn(action, title, 'chip compactChip')
+}
+
+// 留在原页完成配对，旧稿仍按原书库标识和编辑前的值检查冲突。
+async function reconnectCompanion(pin) {
+  if (companionIssue !== 'pair' || provider.isLocal) return
+  try {
+    const response = await fetch('/api/lan/pair', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }),
+    })
+    if (!response.ok) return notice((await response.json()).error || '配对失败，请重试。')
+  } catch {
+    return notice('无法连接电脑，请检查陪读服务和网络。')
+  }
+  await saving
+  closeModal(true)
+  setCompanionIssue('')
+  if (!savedState) return restoreBooks()
+  if (await flushState()) {
+    await refreshCompanion()
+    if (!companionIssue) notice('已重新连接电脑书库')
+  }
 }
 
 function replaceBook(item, saved) {
@@ -128,6 +172,7 @@ function flushState() {
           markPersistence('saved')
           return true
         }
+        if (companionIssue === 'pair') throw Error('请重新配对后保存。')
         const body = JSON.stringify({ changes })
         const r = await fetch('/api/shelf/state', {
           method: 'PATCH', headers: shelfHeaders(scope), body,
@@ -135,6 +180,7 @@ function flushState() {
         })
         const data = await r.json()
         if (scope !== shelfId) return false
+        checkPairing(r)
         if (!r.ok) {
           if (data.conflict && data.state) syncConflict = stateTools.normalizeState(data.state, books)
           else if (r.status === 409) reloadReason = data.error
@@ -145,7 +191,9 @@ function flushState() {
       }
     } catch (e) {
       if (scope === shelfId) {
-        markPersistence('failed', e instanceof TypeError ? '书库连接已中断，修改尚未保存。' : e.message)
+        const disconnected = e.name === 'TypeError'
+        if (disconnected && companionIssue !== 'pair') setCompanionIssue('offline')
+        markPersistence('failed', disconnected ? '书库连接已中断，修改尚未保存。' : e.message)
         if (modal.open) notice(saveError)
       }
     }

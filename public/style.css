@@ -344,6 +344,7 @@ nav .active:after,
   overflow-wrap: anywhere;
 }
 #saveWarning button { flex: none; }
+#app:has(.reader) + #saveWarning { bottom: calc(82px + env(safe-area-inset-bottom)); }
 dialog .conflictText { white-space: pre-wrap; overflow-wrap: anywhere; }
 .primary,
 .ghost {
@@ -2573,6 +2574,11 @@ details.absent p{margin-top:5px}
   background: #72bc8d1a;
   color: #216e47;
   border-color: #72bc8d44;
+}
+:root[data-theme] .lanChip.disconnected {
+  background: var(--notice);
+  color: var(--notetext);
+  border-color: var(--line);
 }
 :root[data-theme='dark'] .lanChip {
   color: #87cca1;

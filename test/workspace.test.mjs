@@ -21,6 +21,7 @@ async function workspace(t) {
   const faults = {}
   const server = studio({
     configDir: join(dir, 'settings'),
+    lanPort: 0,
     initial: { provider: 'buddy', model: 'hy4std', verified: true },
     runtimeStamp: async () => 'workspace-test',
     verify: async () => {},
@@ -67,9 +68,30 @@ async function workspace(t) {
     }
     return fetch(base + path, { ...opts, headers: { Origin: base, ...opts.headers } })
   }
-  async function client(speechSynthesis) {
+  async function client(speechSynthesis, { phone = false, search = '' } = {}) {
+    let request = fetchLocal, origin = base
+    if (phone) {
+      const lan = await server.startLan()
+      origin = 'http://127.0.0.1:' + lan.port
+      const pair = await fetch(origin + '/?pair=' + lan.pin, { redirect: 'manual' })
+      assert.equal(pair.status, 302)
+      let cookie = pair.headers.get('set-cookie').split(';')[0]
+      request = async (path, opts = {}) => {
+        if (faults.offline) throw new TypeError('offline')
+        if (path === '/api/status' && faults.dropStatus) {
+          faults.dropStatus = false
+          throw new TypeError('offline')
+        }
+        const response = await fetch(origin + path, {
+          ...opts, headers: { Origin: origin, Cookie: cookie, ...opts.headers },
+        })
+        if (response.headers.has('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0]
+        return response
+      }
+    }
+    const touches = {}
     const events = {}, popup = {}, elements = {
-      '#app': { addEventListener() {} }, '#files': {}, '#notestatus': {}, '#saveWarning': {},
+      '#app': { addEventListener: (k, fn) => touches[k] = fn }, '#files': {}, '#notestatus': {}, '#saveWarning': {},
       '#toast': { classList: { add() {}, remove() {} } },
       '#modal': { addEventListener: (k, fn) => popup[k] = fn, close() { this.open = false },
         showModal() { this.open = true }, contains: () => false, setAttribute() {}, appendChild() {} },
@@ -81,28 +103,157 @@ async function workspace(t) {
     const ctx = vm.createContext({
       document, window: { scrollTo() {}, addEventListener() {}, speechSynthesis }, speechSynthesis,
       URLSearchParams, URL, Blob, AbortController, structuredClone,
-      setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, setInterval() {}, location: { search: '', href: base },
-      console, fetch: fetchLocal, TextDecoderStream, localStorage: { getItem: () => null, setItem() {} },
+      setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, setInterval() {}, location: { search, href: origin + '/' + search },
+      console, fetch: request, TextDecoderStream, localStorage: { getItem: () => null, setItem() {} },
       FormData: class { constructor(entries) { return entries } },
       sample: 'data:image/jpeg;base64,' + jpeg.toString('base64'),
       reencoded: 'data:image/jpeg;base64,' + reencoded.toString('base64'),
     })
     const run = (script, filename) => vm.runInContext(script, ctx, { filename,
       importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })
-    const html = await (await fetchLocal('/')).text()
+    const html = await (await request('/')).text()
     for (const [, script] of html.matchAll(/<script src="([^"]+)"/g)) {
-      const src = await (await fetchLocal('/' + script)).text()
+      const src = await (await request('/' + script)).text()
       await run(src, fileURLToPath(new URL('../public/' + script, import.meta.url)))
     }
     assert.equal(run('saveStatus'), 'saved', run('saveError'))
-    assert.equal(document.title, 'local-101 · 备课台 · 绘本搭子')
+    if (!phone) assert.equal(document.title, 'local-101 · 备课台 · 绘本搭子')
     run('imageForModel = async () => sample')
     const click = (action) => events.click({ target: { closest: (sel) => sel === 'button[data-do]' ? { dataset: { do: action } } : null } })
     const submit = (values = {}) => popup.submit({ preventDefault() {}, target: Object.entries(values) })
-    return { elements, run, click, submit }
+    return { elements, run, click, submit, touches }
   }
   return { client, calls, faults, dir, shelf: server.shelf, fetchLocal }
 }
+
+test('手机配对后直达绘本馆，滑动翻页同步到电脑，竖滚和取消手势不翻页', async t => {
+  const { client } = await workspace(t)
+  const desktop = await client()
+  const { run, click, elements, touches } = await client(null, { phone: true })
+  assert.equal(run('view'), 'library')
+  assert.match(elements['#app'].innerHTML, /我的绘本馆/)
+  assert.doesNotMatch(elements['#app'].innerHTML, /data-do="(?:upload|lan|delbook:\d+)"/)
+  await click('readbook:2')
+  const start = () => touches.touchstart({ touches: [{ clientX: 230, clientY: 120 }], target: { closest: () => true } })
+  const end = y => touches.touchend({ changedTouches: [{ clientX: 45, clientY: y }], cancelable: false })
+  start()
+  end(370)
+  start()
+  touches.touchcancel()
+  end(120)
+  assert.equal(run('idx'), 0)
+  start()
+  end(124)
+  assert.equal(run('idx'), 1)
+  assert.ok(await run('flushState()'))
+  await desktop.run('refreshCompanion()')
+  assert.equal(desktop.run('idx'), 1)
+  assert.equal(desktop.run('view'), 'work')
+  await click('extra:ask')
+  run('let scrolled = false; window.scrollTo = () => { scrolled = true }')
+  await desktop.run('change({note:"电脑备注"}); flushState()')
+  await run('refreshCompanion()')
+  assert.equal(run('readMore'), 'ask')
+  assert.equal(run('scrolled'), false)
+  await desktop.click('next')
+  await desktop.run('flushState()')
+  await run('refreshCompanion()')
+  assert.equal(run('idx'), 2)
+  assert.equal(run('readMore'), '')
+  assert.equal(run('scrolled'), true)
+  const direct = await client(null, { phone:true, search:'?book=local-202' })
+  assert.equal(direct.run('book.id'), 'local-202')
+  assert.equal(direct.run('view'), 'work')
+})
+
+test('手机启动时状态请求中断不显示电脑工具，陪读中断网可见，恢复后能保存进度', async t => {
+  const { client, faults, shelf } = await workspace(t)
+  faults.dropStatus = true
+  const { run, click, elements } = await client(null, { phone: true })
+  assert.equal(run('provider.isLocal'), false)
+  assert.equal(run('view'), 'library')
+  assert.doesNotMatch(elements['#app'].innerHTML, /data-do="(?:upload|lan)"/)
+  await click('readbook:1')
+  const banner = elements['#saveWarning']
+  faults.offline = true
+  await run('refreshCompanion()')
+  assert.equal(banner.hidden, false)
+  assert.match(banner.textContent, /重连/)
+  faults.offline = false
+  await run('refreshCompanion()')
+  assert.equal(banner.hidden, true)
+  faults.offline = true
+  await click('next')
+  assert.equal(await run('flushState()'), false)
+  assert.match(banner.innerHTML, /重试保存/)
+  assert.match(run('serviceButton()'), /等待重新连接/)
+  faults.offline = false
+  await click('resave')
+  assert.equal(banner.hidden, true)
+  assert.match(run('serviceButton()'), /陪读同步中/)
+  assert.equal((await shelf.readState()).pos.bear, 'page-1')
+})
+
+test('手机写笔记时首次断网，重试遇到电脑更新时恢复连接并保留两份内容', async t => {
+  const { client, faults, shelf } = await workspace(t)
+  const desktop = await client()
+  const { run, click, elements } = await client(null, { phone:true })
+  await click('book:2')
+  await run('flushState()')
+  faults.offline = true
+  assert.equal(await run('change({note:"手机笔记"}); flushState()'), false)
+  assert.match(run('serviceButton()'), /等待重新连接/)
+  assert.match(elements['#saveWarning'].innerHTML, /连接已中断.*重试保存/)
+  await desktop.run('change({note:"电脑笔记"}); flushState()')
+  faults.offline = false
+  await click('resave')
+  assert.doesNotMatch(run('serviceButton()'), /等待重新连接/)
+  assert.match(elements['#saveWarning'].innerHTML, /查看冲突/)
+  await click('resolve')
+  assert.match(elements['#modal'].innerHTML, /手机笔记.*电脑笔记/)
+  await click('keeplocal')
+  assert.equal(elements['#saveWarning'].hidden, true)
+  assert.equal((await shelf.readState()).edits[run('pageKey()')].note, '手机笔记')
+})
+
+test('手机配对码刷新后可在当前页重新配对，输错码不丢草稿，成功后继续同步', async t => {
+  const { client, fetchLocal, shelf } = await workspace(t)
+  const desktop = await client()
+  const { run, click, elements, submit } = await client(null, { phone:true })
+  await click('readbook:1')
+  const rotate = async () => (await (await fetchLocal('/api/lan', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action:'rotate' }),
+  })).json()).pin
+  const pin = await rotate()
+  await run('refreshCompanion()')
+  const banner = elements['#saveWarning']
+  assert.equal(banner.hidden, false)
+  assert.match(banner.innerHTML, /重新配对/)
+  await click('next')
+  assert.equal(await run('change({ note:"手机草稿" }); flushState()'), false)
+  await click('reconnect')
+  await submit({ pin:'000000' })
+  assert.ok(elements['#modal'].open)
+  assert.equal(run('page().note'), '手机草稿')
+  await submit({ pin })
+  assert.equal(banner.hidden, true)
+  assert.equal(run('view'), 'read')
+  assert.equal(run('idx'), 1)
+  const state = await shelf.readState()
+  assert.equal(state.pos.bear, 'page-1')
+  assert.equal(state.edits['bear-page-1'].note, '手机草稿')
+  const nextPin = await rotate()
+  assert.equal(await run('change({ note:"另一个版本" }); flushState()'), false)
+  assert.match(banner.innerHTML, /重新配对/)
+  await desktop.run('refreshCompanion()')
+  await desktop.click('book:1')
+  await desktop.run('change({note:"电脑版本"});flushState()')
+  await click('reconnect')
+  await submit({ pin:nextPin })
+  assert.match(banner.innerHTML, /查看冲突/)
+  assert.equal(run('page().note'), '另一个版本')
+  assert.equal((await shelf.readState()).edits['bear-page-1'].note, '电脑版本')
+})
 
 test('调页保持封面、笔记、讲稿和阅读位置，切换空书库不携带旧数据', async (t) => {
   const { client, dir, shelf } = await workspace(t)
