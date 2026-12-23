@@ -1,4 +1,10 @@
 export * from './guide.mjs'
+// 展示、备课和断点校验共用示例书的原图顺序。
+export const sampleImages = {
+  sock: ['sock0', 'sock1', 'sock2', 'sock3', 'hero', 'sock4', 'sock5'],
+  bear: ['bear0', 'bear1', 'bear2', 'bear3'],
+}
+
 // 浏览器与本机服务共用同一套书页标识和增量合并规则。
 export const pageId = (page, index) =>
   page?.pageId || (page?.stored?.file ? 'img-' + page.stored.file : 'page-' + index)

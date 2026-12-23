@@ -802,8 +802,9 @@ function adjust(action = '') {
 
 function sourceFor(b, i) {
   if (b.pages[i].src) return b.pages[i].src
-  const n = b.id === 'sock' && i === 4 ? 'hero' : b.id + (b.id === 'sock' && i > 4 ? i - 1 : i)
-  return '/images/' + n + '.jpg'
+  const name = stateTools.sampleImages[b.id]?.[i]
+  if (!name) throw Error('找不到第 ' + (i + 1) + ' 页原图，请检查本地书库。')
+  return '/images/' + name + '.jpg'
 }
 
 // 发送前按用户确定的方向重绘并缩小书页，保留用于本机阅读的原图。

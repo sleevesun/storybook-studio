@@ -13,6 +13,7 @@ import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp 
 import { verifyVision } from './vision.mjs'
 import { localEndpoint } from './endpoints.mjs'
 import { ShelfError, ShelfConflict, createShelf, formatBookMarkdown, validBookId, validImageFile } from './shelf.mjs'
+import { pageId, sampleImages } from './public/state.mjs'
 import { synthesizeSpeech } from './tts.mjs'
 import { createSpeechService } from './speech/service.mjs'
 import { qrSvg } from './qr.mjs'
@@ -159,21 +160,29 @@ const pairPageHtml = (error = '') => `<!doctype html>
 </body>
 </html>`
 
-// 使用书库原图核对续跑。浏览器重绘同一张图时，JPEG 编码结果可能有细微差异。
+// 使用书库或应用内的原图核对续跑。浏览器重绘同一张图时，JPEG 编码结果可能有细微差异。
 async function shelfImageIds(shelf, data, signal) {
-  if (!validBookId(data.bookId) || !data.bookId.startsWith('local-') || !Array.isArray(data.pageIds)) return null
+  if (!validBookId(data.bookId) || !Array.isArray(data.pageIds)) return null
+  const sample = sampleImages[data.bookId]
   const book = await shelf.getBook(data.bookId)
-  if (!book || book.pages.length !== data.images.length || book.pages.length !== data.pageIds.length) return null
+  // 示例书首次备课前还没有落盘的讲稿。
+  const total = book?.pages.length ?? sample?.length
+  if (total !== data.images.length || total !== data.pageIds.length) return null
   const ids = []
-  for (const [i, page] of book.pages.entries()) {
+  for (let i = 0; i < total; i++) {
     signal.throwIfAborted()
-    if (page.pageId !== data.pageIds[i]?.[0] || (page.turn || 0) !== data.pageIds[i]?.[1]) {
+    const page = book?.pages[i]
+    if (pageId(page, i) !== data.pageIds[i]?.[0] || (page?.turn || 0) !== data.pageIds[i]?.[1]) {
       throw new ServiceError('书页顺序或方向有变化，请重新打开绘本。')
     }
-    if (!page.stored?.file) return null
-    const original = await shelf.readPageImage(book.id, page.stored.file)
+    let original
+    if (page?.stored?.file) {
+      original = (await shelf.readPageImage(data.bookId, page.stored.file))?.data
+    } else if (sample?.[i]) {
+      original = await readFile(new URL('./public/images/' + sample[i] + '.jpg', import.meta.url), { signal })
+    } else return null
     if (!original) throw new ServiceError('找不到第 ' + (i + 1) + ' 页原图，请检查本地书库。')
-    ids.push(createHash('sha256').update(original.data).digest('hex'))
+    ids.push(createHash('sha256').update(original).digest('hex'))
   }
   return ids
 }

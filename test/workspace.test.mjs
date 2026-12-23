@@ -12,6 +12,8 @@ import { studio } from '../server.mjs'
 import { ServiceError } from '../catalog.mjs'
 
 const jpeg = await readFile(new URL('../public/images/bear1.jpg', import.meta.url))
+// 给同一张 JPEG 添加注释段，模拟浏览器重复导出时二进制不同，画面相同。
+const reencoded = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 254, 0, 3, 65]), jpeg.subarray(2)])
 
 async function workspace(t) {
   const dir = await mkdtemp(join(tmpdir(), 'studio-ui-'))
@@ -83,6 +85,7 @@ async function workspace(t) {
       console, fetch: fetchLocal, TextDecoderStream, localStorage: { getItem: () => null, setItem() {} },
       FormData: class { constructor(entries) { return entries } },
       sample: 'data:image/jpeg;base64,' + jpeg.toString('base64'),
+      reencoded: 'data:image/jpeg;base64,' + reencoded.toString('base64'),
     })
     const run = (script, filename) => vm.runInContext(script, ctx, { filename,
       importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })
@@ -204,13 +207,38 @@ test('书库原图未变时允许 JPEG 编码差异，替换同名原图后禁�
 
   await writeFile(file, original)
   const next = await client()
-  // 给同一张 JPEG 添加注释段，模拟重复导出时二进制不同，画面相同。
-  const reencoded = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255,254,0,3,65]), jpeg.subarray(2)])
-  next.run('sample = "data:image/jpeg;base64,' + reencoded.toString('base64') + '"')
+  next.run('sample = reencoded')
   await next.run(resume)
   assert.deepEqual(calls, [['hy4std', 'write', 3], ['hy4std', 'write', 4]])
   assert.equal((await shelf.getBook('local-101')).prepResume, undefined)
 })
+
+for (const id of ['sock', 'bear']) {
+  test('示例书 ' + id + ' 在刷新后能跳过已备好的页，浏览器重新编码不影响续跑', async t => {
+    const { client, shelf, faults, calls } = await workspace(t)
+    const first = await client()
+    const select = 'book = books.find(b => b.id === "' + id + '"); idx = 0'
+    first.run(select)
+    faults.failLast = true
+    await first.run(whole)
+    const partial = await shelf.getBook(id)
+    assert.equal(partial.prepResume.pages.length, 2)
+    assert.equal(partial.prepResume.facts.length, partial.pages.length)
+
+    faults.failLast = false
+    calls.length = 0
+    const next = await client()
+    next.run(select)
+    next.run('imageForModel = async (b, i) => i === b.pages.length - 1 ? reencoded : sample')
+    next.run('book.pages[0].turn = 90')
+    await next.run(resume)
+    assert.deepEqual(calls, [])
+    next.run('book.pages[0].turn = 0')
+    await next.run(resume)
+    assert.deepEqual(calls, partial.pages.slice(2).map((_, i) => ['hy4std', 'write', i + 3]))
+    assert.equal((await shelf.getBook(id)).prepResume, undefined)
+  })
+}
 
 test('保存失败时不宣称已保存，书页和笔记均可重试', async (t) => {
   const { client, faults, shelf } = await workspace(t)

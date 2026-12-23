@@ -107,9 +107,9 @@ function art(b, i, extra = '') {
   if (p.src) {
     return `<span class="art custom ${extra}"><img src="${esc(p.src)}" alt="${esc(p.title || b.name)}" loading="lazy" style="transform:rotate(${Number(p.turn) || 0}deg)"></span>`
   }
-  let n = b.id === 'sock' && safeIdx > 4 ? safeIdx - 1 : safeIdx
-  const hero = b.id === 'sock' && safeIdx === 4
-  return `<span role="img" aria-label="${esc(p.title || b.name)}" class="art ${extra}" style="background-image:var(--${hero ? 'hero' : b.id + n})"></span>`
+  const name = stateTools.sampleImages[b.id]?.[safeIdx]
+  if (!name) return '<span class="art"></span>'
+  return `<span role="img" aria-label="${esc(p.title || b.name)}" class="art ${extra}" style="background-image:var(--${name})"></span>`
 }
 
 function renderHeader() {
