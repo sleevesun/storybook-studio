@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm, stat } from 'node:fs/promises'
+import { access, mkdtemp, readdir, rm, rmdir, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { delimiter, join, isAbsolute } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
@@ -6,12 +6,24 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { runtimeDefinitions, runtimeById, workBuddyBundleFor, workBuddyBundles } from './runtimes.mjs'
 import { packages } from './assistant-packages.mjs'
+import { freeEnvironment, freeModelId, freeVisionModels, openCodeIds, readFreeCatalog } from './opencode-free.mjs'
 
 const execute = promisify(execFile)
 const isWin = platform() === 'win32'
 
-// Windows 上工具的后台进程可能晚几百毫秒才释放工作目录，不能让短暂占用掩盖真实的检测或登录结果。
-export const removeToolTemp = dir => rm(dir, { recursive: true, force: true, maxRetries: 5 })
+// Windows 上组件的后台进程有时会长时间占用已清空的工作目录。只延后删除空目录，
+// 图片等文件清理失败仍须报告。延后重试不递归，不会删除后来写入的内容。
+export async function removeToolTemp(dir) {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+  } catch (e) {
+    if (!isWin || e.code !== 'EBUSY' || (await readdir(dir)).length) throw e
+    const retry = left => setTimeout(() => {
+      rmdir(dir).catch(err => { if (err.code === 'EBUSY' && left > 1) retry(left - 1) })
+    }, 5000).unref()
+    retry(12)
+  }
+}
 
 export class ServiceError extends Error {
   constructor(message, stage) {
@@ -22,6 +34,7 @@ export class ServiceError extends Error {
 // 与独立 CLI 使用同一份用户级登录配置，禁止加载项目指令和钩子。
 export const claudeScope = ['--setting-sources', 'user', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands']
 export const modelPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,119}$/
+export const automaticModel = name => typeof name === 'string' && /^(auto|default|router|fallback|自动|自动选择)$/i.test(name.trim())
 
 const envKeys = [
   'HOME',
@@ -278,7 +291,7 @@ export async function catalog() {
         componentApp: bundled,
         downloadSize: install ? pkg?.release?.size : undefined,
         packageVersion: managed || install ? pkg?.release?.version : undefined,
-        loginSupported: !!(exe && pkg && !bundle),
+        loginSupported: !!(exe && pkg && !bundle && id !== 'opencode-free'),
         // 已打开的旧后台可能仍在提供新界面。只有支持独立登录目录的版本声明此能力。
         loginQrFolders: id === 'doubao' ? true : undefined,
         authHint: s.authHint, transport: s.transport, imageTransport: s.imageTransport,
@@ -298,6 +311,13 @@ export async function catalog() {
 
 // 列举模型和试备课共用同一判断。只返回固定文案，不把账号信息传到页面。
 export function doubaoIssue(text) {
+  // 组件会在正常结束的回复中夹带订阅链接和账号信息。只提取它明确给出的恢复时间。
+  if (/额度已(?:用完|耗尽|用尽)/.test(text)) {
+    const time = /预计\s*(0?[1-9]|1[0-2])\s*月\s*(0?[1-9]|[12]\d|3[01])\s*日\s*([01]?\d|2[0-3])[:：]([0-5]\d)\s*恢复/.exec(text.replaceAll('*', ''))
+    const scope = /近\s*7\s*天免费额度已/.test(text) ? '近 7 天免费额度' : '可用额度'
+    const when = time ? '，预计 ' + time[1] + ' 月 ' + time[2] + ' 日 ' + time[3] + ':' + time[4] + ' 恢复' : ''
+    return { status: 'quota_exhausted', message: '豆包工作' + scope + '已用完' + when + '。请等额度恢复后再试，或选择其他助手。' }
+  }
   if (/服务配置不一致/.test(text))
     return { status: 'component_conflict', message: '豆包组件与正在运行的服务配置不一致。请等其他任务完成后重新查找。' }
   if (/auth_unavailable|无法访问.{0,22}安全存储/i.test(text))
@@ -311,9 +331,11 @@ export function doubaoIssue(text) {
 
 // 桌面端和备课组件的登录状态不互相推断。状态核验不会启动扫码。
 export async function listDoubaoModels(read, checkImages) {
+  let imageTransport
   if (checkImages) {
     try {
-      if (!await checkImages()) return {
+      imageTransport = await checkImages()
+      if (!imageTransport) return {
         status: 'no_image', loggedIn: null, models: [],
         message: '当前豆包组件无法直接接收书页。可以用客户端讲本页，或换一个助手自动准备整本。',
       }
@@ -329,6 +351,7 @@ export async function listDoubaoModels(read, checkImages) {
     const result = (status, message) => ({ status, message, loggedIn, models: [] })
     const auth = doubaoIssue(text)
     if (auth) return { loggedIn, models: [], ...auth }
+    if (/timeout|超时/i.test(text)) return result('timeout', '读取豆包模型超时，请稍后重新查找。')
     if (/unknown (option|flag|command)|无法识别参数|不支持此命令/i.test(text))
       return result('unsupported', '当前豆包组件不支持查询模型，请更新后重试。')
     return result('error', '暂时无法读取豆包工作模型，请重新查找。')
@@ -340,7 +363,7 @@ export async function listDoubaoModels(read, checkImages) {
     if (/已登录|logged in|(?:logged_?in|authenticated)"?\s*[:=]\s*true/i.test(state)) loggedIn = true
   } catch (e) {
     const failure = issue(e.message)
-    if (['login_required', 'network_error', 'storage_error', 'component_conflict'].includes(failure.status)) return failure
+    if (['login_required', 'network_error', 'storage_error', 'component_conflict', 'quota_exhausted', 'timeout'].includes(failure.status)) return failure
     // 兼容只有 model list 的旧版组件。
   }
   let raw, result
@@ -349,22 +372,69 @@ export async function listDoubaoModels(read, checkImages) {
     result = JSON.parse(raw)
   } catch (e) { return issue(raw || e.message) }
   const body = result?.result ?? result?.data ?? result
-  if (result?.error || result?.success === false || body?.error) return issue(raw)
+  if (result?.error || result?.is_error || result?.success === false || body?.error) return issue(raw)
   const list = body?.models ?? body
   if (!Array.isArray(list)) return issue(raw)
   const models = new Set(), modelLabels = {}
   for (const item of list) {
     const id = typeof item === 'string' ? item : item?.model_id || item?.modelId || item?.id || item?.name
-    if (typeof id !== 'string' || !modelPattern.test(id) || /^(auto|default|router|fallback)$/i.test(id)) continue
-    models.add(id)
+    if (typeof id !== 'string' || !modelPattern.test(id) || automaticModel(id)) continue
     const name = item.display_name || item.displayName || item.model_name || item.modelName || item.name
+    // 豆包的 Auto 选项也有数字 ID，不能把它当成一个固定型号。
+    if (automaticModel(name)) continue
+    models.add(id)
     if (typeof name === 'string' && name !== id && /^[\p{L}\p{N} ._+()·\/-]{1,80}$/u.test(name))
       modelLabels[id] = name.trim()
     if (models.size === 150) break
   }
   return { models: [...models], modelLabels, loggedIn: models.size ? true : loggedIn,
+    imageTransport: typeof imageTransport === 'string' ? imageTransport : undefined,
     status: models.size ? 'ready' : 'unknown',
-    message: models.size ? '已读取豆包工作账号可选的模型，识图能力以试备课为准。' : '豆包工作没有返回可用模型。' }
+    message: !models.size ? '豆包工作没有返回可用模型。' : imageTransport === 'attachments' ?
+      '豆包会在独立临时目录中读取本次图片，结束后清理。请先用样书试备课。' :
+      '已读取豆包工作账号可选的模型，识图能力以试备课为准。' }
+}
+
+// 不信任页面、上次试讲或书库里保存的价格。每批发送前重新核实，查不到即停。
+export async function requireFreeModel(model, signal) {
+  if (!freeModelId(model)) throw new ServiceError('免费备课仅支持列表中的免费模型。', 'account')
+  let data
+  try {
+    data = await readFreeCatalog(signal)
+  } catch {
+    signal.throwIfAborted()
+    throw new ServiceError('免费备课暂时无法核实模型价格，已停止发送。请检查网络后重试。', 'tool')
+  }
+  if (!freeVisionModels(data).models.includes(model))
+    throw new ServiceError('免费备课所选的模型已不在免费识图列表中。请重新查找并选择其他模型。', 'account')
+}
+
+async function freeCandidates(exe) {
+  const fail = (status, message) => ({ status, message, models: [], detected: false })
+  let data, output
+  try {
+    data = await readFreeCatalog()
+  } catch {
+    return fail('network_error', '暂时无法核实免费模型。请检查网络后点「重新查找」。')
+  }
+  // 下载前也可以选模型。下载后只显示当前组件确实列出的型号。
+  if (exe) {
+    const cwd = await mkdtemp(join(tmpdir(), 'studio-free-'))
+    try {
+      const result = await execute(...cliCommand(exe, ['models', '--standalone'], {
+        cwd, timeout: 30000, env: freeEnvironment(safeEnv, cwd),
+      }))
+      output = result.stdout
+    } catch {
+      return fail('unavailable', '无法读取免费备课组件的模型。请稍后重新查找。')
+    } finally {
+      await removeToolTemp(cwd)
+    }
+  }
+  const list = freeVisionModels(data, output)
+  if (!list.models.length) return fail('no_free_models', '暂时没有支持看图的免费模型。请稍后重新查找，或选择其他助手。')
+  return { ...list, detected: true, status: 'ready', imageTransport: 'inline', transport: 'acp',
+    message: '仅显示当前免费、支持看图的 OpenCode 模型。可用性以试备课为准。' }
 }
 
 export async function candidates(id, checkDoubaoImages) {
@@ -380,6 +450,7 @@ export async function candidates(id, checkDoubaoImages) {
     }
   }
   const exe = await executable(id)
+  if (id === 'opencode-free') return freeCandidates(exe)
   if (!exe) throw new ServiceError('未找到可调用的 ' + runtime.name + '，请安装命令行工具并重新检测。', 'tool')
   const bundle = workBuddyBundleFor(exe)
   const cwd = await mkdtemp(join(tmpdir(), 'reading-models-'))
@@ -417,13 +488,14 @@ export async function candidates(id, checkDoubaoImages) {
     try {
       const r = await execute(...cliCommand(exe, args, {
         cwd,
-        // agy models 要请求账号的在线模型列表，慢速连接下曾超过本地命令的时限。
-        timeout: id === 'agy' && args[0] === 'models' ? 25000 : 10000,
+        // 豆包首次查询还要启动本地服务，Windows 实测会超过 15 秒。
+        timeout: id === 'doubao' && args[0] === 'model' ? 45000 :
+          id === 'agy' && args[0] === 'models' ? 25000 : 10000,
         maxBuffer: 8 * 1024 * 1024,
       }))
       return r.stdout
     } catch (e) {
-      const err = new ServiceError(outputOf(e) || '命令执行失败')
+      const err = new ServiceError(id === 'doubao' && e.killed ? 'timeout' : outputOf(e) || '命令执行失败')
       err.cause = e
       throw err
     }
@@ -479,7 +551,7 @@ export async function candidates(id, checkDoubaoImages) {
         .map((s) => s.replace(/-(low|medium|high|xhigh)$/, ''))
     } else if (runtime.modelDiscovery === 'doubao') {
       const info = await listDoubaoModels(read, checkDoubaoImages && (() => checkDoubaoImages(exe, cwd)))
-      return { ...info, detected: !!info.models.length, transport: runtime.transport, imageTransport: runtime.imageTransport }
+      return { ...info, detected: !!info.models.length, transport: runtime.transport, imageTransport: info.imageTransport || runtime.imageTransport }
     } else if (runtime.modelDiscovery === 'qoder') {
       const raw = await read('--list-models')
       try {
@@ -495,7 +567,7 @@ export async function candidates(id, checkDoubaoImages) {
           .filter((x) => /^(?:qoder-|qwen|kimi|glm|claude|gemini|gpt-|minimax|deepseek)/i.test(x))
       }
     } else if (runtime.modelDiscovery === 'opencode') {
-      models = (await read('models')).split('\n').filter((x) => x.includes('/'))
+      models = openCodeIds(await read('models'))
     } else if (runtime.modelDiscovery === 'ollama') {
       const endpoint = 'http://127.0.0.1:11434/api/'
       const r = await (await fetch(endpoint + 'tags', { signal: AbortSignal.timeout(3000) })).json()

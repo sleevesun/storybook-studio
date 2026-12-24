@@ -1,13 +1,15 @@
 import { spawn, execFile } from 'node:child_process'
-import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, writeFile, readFile, realpath } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { localEndpoint } from './endpoints.mjs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { tools, cliCommand, executable, removeToolTemp, ServiceError, safeEnv, claudeScope } from './catalog.mjs'
-import { failure, serviceFailure } from './model-errors.mjs'
+import { tools, cliCommand, executable, removeToolTemp, ServiceError, safeEnv, claudeScope, automaticModel, requireFreeModel } from './catalog.mjs'
+import { freeEnvironment } from './opencode-free.mjs'
+import { failure, freeRateLimit, serviceFailure } from './model-errors.mjs'
 import { runtimeById } from './runtimes.mjs'
+import { doubaoImageTransport, doubaoPages } from './doubao-images.mjs'
 
 const isWin = platform() === 'win32'
 
@@ -62,9 +64,10 @@ function parseResult(value, id) {
   throw new ServiceError('模型没有返回可用的结构化结果，请选择支持图片和 JSON 的模型。')
 }
 
-export function requestText({ prompt, schema }) {
+export function requestText({ prompt, schema }, attachments) {
   return (
-    '严格返回符合此 JSON Schema 的一个 JSON 对象，不要解释、代码块和额外字段。禁止调用任何工具。\n' +
+    (attachments?.instruction || '禁止调用任何工具。\n') +
+    '严格返回符合此 JSON Schema 的一个 JSON 对象，不要解释、代码块和额外字段。\n' +
     JSON.stringify(schema) +
     '\n' +
     prompt
@@ -278,15 +281,42 @@ async function printMode(req, c, exe, dir, files) {
   return jsonResult(result || answer, id)
 }
 
-// 豆包有些版本可以列出模型，但 ACP 不接收图片。选择卡片时只交换能力，不创建会话。
+// 豆包冷启动可能超过十秒。选择卡片时只交换能力，不创建会话、写入附件或试讲。
 export function checkDoubaoImages(exe, dir) {
-  return acpMode({ signal: AbortSignal.timeout(10000) }, { provider: 'doubao' }, exe, dir, true)
+  return acpMode({ signal: AbortSignal.timeout(45000) }, { provider: 'doubao' }, exe, dir, { checkOnly: true })
 }
 
-// ACP 只向本次会话交付图片块和提示词，拒绝工具、文件系统和终端请求。
-async function acpMode(req, c, exe, dir, checkOnly = false) {
+// OpenCode 自动把工作目录和系统临时目录写进模型提示词。两者都用不含个人路径的新目录，
+// 配置和会话始终留在用户独立目录。创建失败时不能退回包含用户名的路径。
+async function freePrompt(req, config, exe, home) {
+  let workspace
+  try {
+    const root = isWin ? join(process.env.SystemRoot, 'Temp') : '/tmp'
+    workspace = await mkdtemp(join(root, 'storybook-'))
+  } catch {
+    throw new ServiceError('免费备课无法创建临时工作目录，未发送书页。请检查临时目录权限或选择其他助手。', 'tool')
+  }
+  try {
+    const env = freeEnvironment(safeEnv, home, config.model, workspace)
+    return await acpMode(req, config, exe, workspace, { env })
+  } finally {
+    await removeToolTemp(workspace)
+  }
+}
+
+// OpenCode 会在开始重试前通知客户端，也可能在最终回复中附带尚未结束的重试。
+// ACP 费用字段是可选的，不能代替发送前的独立价格核验。
+function freeSessionIssue(event) {
+  if (event?.sessionUpdate === 'usage_update' && event.cost != null && event.cost.amount !== 0)
+    return new ServiceError('免费备课收到了异常费用信息，已停止。请重新查找并选择其他免费模型。', 'account')
+  const error = event?._meta?.['opencode/retry']?.error
+  return error && (freeRateLimit(error) || serviceFailure('opencode-free', JSON.stringify(error)))
+}
+
+// 不向任何助手提供文件系统、终端或权限审批。豆包附件模式另核对其内置读图事件。
+async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv } } = {}) {
   const { provider: id, model } = c
-  const env = { ...safeEnv }
+  const free = id === 'opencode-free'
   const commands = {
     gemini: ['--acp', '--model', model, '--extensions', 'none', '--allowed-mcp-server-names', '__none__'],
     qwen: ['--acp', '--safe-mode', '--model', model, '--max-tool-calls', '0'],
@@ -294,8 +324,11 @@ async function acpMode(req, c, exe, dir, checkOnly = false) {
     kimi: ['acp'],
     agy: ['acp'],
     opencode: ['acp'],
+    'opencode-free': ['acp'],
     buddy: ['--acp', '--model', model, '--permission-mode', 'plan'],
   }
+  if (id === 'doubao' && ['seed-2-2-preview', 'seed-lite-7b'].includes(model))
+    commands.doubao.push('--effort', 'low')
   if (id === 'gemini') {
     const policy = join(dir, 'reading.toml')
     await writeFile(policy, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n')
@@ -311,10 +344,16 @@ async function acpMode(req, c, exe, dir, checkOnly = false) {
   }
   const proc = launch(exe, commands[id], dir, env, req.signal, id)
   const pending = new Map()
+  let attachments, sessionId, stopReason
   let seq = 0,
     answer = '',
-    usedTool = false,
+    stopped = false,
     exited = false
+  const stopSession = (issue) => {
+    if (issue && !stopReason) stopReason = issue
+    if (!stopped) proc.stop()
+    stopped = true
+  }
   const send = (m) => {
     if (proc.child.stdin.writable) proc.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
   }
@@ -333,23 +372,31 @@ async function acpMode(req, c, exe, dir, checkOnly = false) {
     } catch {
       return
     }
+    if (!msg || typeof msg !== 'object') return
     if (msg.method === 'session/update') {
       const u = msg.params?.update
-      if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') answer += u.content.text
-      if (u?.sessionUpdate === 'tool_call') {
-        usedTool = true
-        proc.stop()
+      if (free && sessionId) {
+        const problem = freeSessionIssue(u)
+        if (problem) return stopSession(problem)
+        const next = u?.configOptions?.find?.(o => o.id === 'model' || o.category === 'model')
+        if (msg.params?.sessionId !== sessionId || (next && next.currentValue !== model)) return stopSession()
       }
+      if (attachments) {
+        if (msg.params?.sessionId !== sessionId || !attachments.accept(u)) return stopSession()
+      } else if (u?.sessionUpdate === 'tool_call' || u?.sessionUpdate === 'tool_call_update') return stopSession()
+      if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') answer += u.content.text
       if (answer.length > maxChars) proc.stop()
     } else if (msg.method && msg.id != null) {
       if (msg.method === 'session/request_permission') {
-        usedTool = true
         send({ id: msg.id, result: { outcome: { outcome: 'cancelled' } } })
+        stopSession()
       } else send({ id: msg.id, error: { code: -32601, message: 'Unavailable' } })
+      if ((attachments || free) && !stopped) stopSession()
     } else if (pending.has(msg.id)) {
       const { resolve, reject } = pending.get(msg.id)
       pending.delete(msg.id)
-      if (msg.error) reject(failure(id, msg.error.message + ' ' + proc.log.text))
+      if (msg.error) reject((free && freeRateLimit(msg.error)) ||
+        failure(id, (free ? JSON.stringify(msg.error) : msg.error.message) + ' ' + proc.log.text))
       else resolve(msg.result)
     }
   })
@@ -364,14 +411,33 @@ async function acpMode(req, c, exe, dir, checkOnly = false) {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'storybook-studio', version: '1.3.0' },
     })
-    const acceptsImages = init.agentCapabilities?.promptCapabilities?.image === true
-    if (checkOnly) return acceptsImages
-    if (!acceptsImages)
+    const transport = id === 'doubao' ? doubaoImageTransport(init) :
+      init.agentCapabilities?.promptCapabilities?.image === true ? 'inline' : null
+    if (checkOnly) return transport
+    if (!transport)
       throw new ServiceError(tools[id].name + ' 未提供直接图片输入，请更新工具或使用视觉 API。', 'vision')
     const session = await call('session/new', { cwd: dir, mcpServers: [] })
-    const sessionId = session.sessionId
+    sessionId = session.sessionId
     const option = session.configOptions?.find((v) => v.category === 'model' || v.id === 'model')
     const current = option?.currentValue ?? session.models?.currentModelId
+    // 免费组件必须明确确认本次会话的型号，不尝试自动路由或退回默认模型。
+    if (free) {
+      if (!sessionId || current !== model || !option?.options?.some(o => o.value === model))
+        throw new ServiceError('免费备课组件没有选中指定模型。请重新查找后再试。', 'account')
+      await requireFreeModel(model, req.signal)
+      req.signal.throwIfAborted()
+      if (stopped || exited) throw new ServiceError('免费备课连接已中断，未发送书页。', 'tool')
+    }
+    if (id === 'doubao' && automaticModel(option?.options?.find(o => o.value === model)?.name))
+      throw new ServiceError('请指定一个固定的豆包模型，不能使用自动路由。', 'account')
+    if (transport === 'attachments') {
+      const permission = session.configOptions?.find(o => o.id === '_permissions')
+      if (!sessionId || session.modes?.currentModeId !== 'plan' || permission?.currentValue !== 'ask_always')
+        throw new ServiceError('豆包工作没有进入只读模式，已停止发送书页。', 'tool')
+      if (!current || current !== model)
+        throw new ServiceError('豆包工作没有选中指定模型，请换个模型再试。', 'account')
+      attachments = await doubaoPages(dir, req.images, req.signal, model)
+    }
     if (current !== model) {
       if (option) {
         const res = await call('session/set_config_option', { sessionId, configId: option.id, value: model })
@@ -384,17 +450,32 @@ async function acpMode(req, c, exe, dir, checkOnly = false) {
         if (actual && actual !== model) throw new ServiceError('工具没有选中指定模型，请核对模型 ID。', 'account')
       }
     }
-    const blocks = req.images.map((b) => ({
+    const blocks = attachments ? [] : req.images.map((b) => ({
       type: 'image',
       mimeType: b[0] === 137 ? 'image/png' : 'image/jpeg',
       data: b.toString('base64'),
     }))
-    blocks.push({ type: 'text', text: requestText(req) })
+    blocks.push({ type: 'text', text: requestText(req, attachments) })
     const response = await call('session/prompt', { sessionId, prompt: blocks })
-    if (usedTool || response.stopReason !== 'end_turn') {
+    if (free) {
+      const problem = freeSessionIssue(response)
+      if (problem) throw problem
+    }
+    if (stopped || response.stopReason !== 'end_turn') {
       throw serviceFailure(id, answer.split('{', 1)[0]) || new ServiceError('工具未直接完成图片讲读，已保留原稿。')
     }
+    if (attachments && !attachments.complete())
+      throw serviceFailure(id, answer.split('{', 1)[0]) ||
+        new ServiceError('豆包工作未读全本次图片，请重试或换一个支持看图的模型。', 'vision')
     return jsonResult(answer, id)
+  } catch (error) {
+    req.signal.throwIfAborted()
+    if (stopReason) throw stopReason
+    if (stopped && free)
+      throw new ServiceError('免费备课组件请求了额外操作或更换模型，已停止备课。', 'tool')
+    if (stopped && attachments)
+      throw new ServiceError('豆包工作请求了额外操作，或无法核对读取的图片。已停止备课，未授予额外权限。', 'vision')
+    throw error
   } finally {
     proc.child.stdin.end()
     proc.stop()
@@ -438,6 +519,7 @@ export async function localModel(req, config) {
   const dir = await mkdtemp(join(tmpdir(), 'picture-book-'))
   try {
     const id = config.provider
+    if (id === 'opencode-free') return await freePrompt(req, config, exe, dir)
     const transport = runtimeById[id]?.transport
     if (['codex-exec', 'qoder-print', 'claude-stream-json'].includes(transport)) {
       const files = []
@@ -450,7 +532,8 @@ export async function localModel(req, config) {
       }
       return await printMode(req, config, exe, dir, files)
     }
-    return await acpMode(req, config, exe, dir)
+    // 组件会返回实际工作目录。统一临时路径的别名，如 macOS 的 /var 与 /private/var。
+    return await acpMode(req, config, exe, id === 'doubao' ? await realpath(dir) : dir)
   } finally {
     await removeToolTemp(dir)
   }

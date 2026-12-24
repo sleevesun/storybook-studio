@@ -2431,7 +2431,8 @@ dialog.zoom[open] {
 .toolDiscovery ul { margin: 4px 0; padding-left: 21px; }
 .toolDiscovery details[open] summary { color: var(--ink); font-weight: 550; }
 #pickArea[aria-busy] { opacity: .7; }
-#pickArea select { text-overflow: ellipsis; }
+/* WebKit 会把选项的完整宽度计入外层滚动区域，长型号只在选择框内省略。 */
+#pickArea select, #guidedPicker select { overflow: hidden; text-overflow: ellipsis; }
 @media (min-width: 660px) {
   #pickArea[data-source="local"]:has(#source) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2806,7 +2807,7 @@ details.absent p{margin-top:5px}
   display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center;
   gap:12px; min-width:0; font-size:14px; font-weight:550;
 }
-#guidedPicker select { min-width:0; text-overflow:ellipsis; font-weight:400; }
+#guidedPicker select { min-width:0; font-weight:400; }
 #guidedPicker select:disabled { color:var(--dim); opacity:1; -webkit-text-fill-color:var(--dim); }
 .assistantList { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
 .assistantChoice {
@@ -2815,6 +2816,15 @@ details.absent p{margin-top:5px}
 }
 .assistantChoice > span { min-width:0; overflow-wrap:anywhere }
 .assistantChoice strong { display:block; font-size:15px; font-weight:600; line-height:1.4 }
+.assistantChoice[data-assistant="opencode-free"] { grid-column:1/-1 }
+.assistantChoice[data-assistant="opencode-free"] > span {
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 12px;
+}
+.assistantChoice[data-assistant="opencode-free"] small { margin:0 }
+.assistantChoice em {
+  display:inline-block; font-size:12px; font-style:normal; font-weight:550; margin-inline-start:8px;
+  color:var(--guide-text); background:var(--soft); border-radius:6px; padding:2px 6px; vertical-align:1px;
+}
 .assistantChoice small { display:block; font-size:13px; line-height:1.5; margin-top:3px }
 .assistantChoice .passed { color:var(--guide-text); font-weight:550 }
 .assistantChoice i {

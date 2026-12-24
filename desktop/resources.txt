@@ -2,10 +2,12 @@ assistant-packages.mjs
 assistant-releases.mjs
 assistant-setup.mjs
 catalog.mjs
+doubao-images.mjs
 endpoints.mjs
 lessons.mjs
 local-cli.mjs
 model-errors.mjs
+opencode-free.mjs
 providers.mjs
 qr.mjs
 readiness.mjs

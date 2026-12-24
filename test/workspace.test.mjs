@@ -31,6 +31,7 @@ async function workspace(t) {
       const scan = Boolean(schema.properties.pages.items.properties.observation)
       calls.push([model.model, scan ? 'scan' : scripts ? 'assist' : 'write', ...numbers])
       if (faults.wait) { faults.started(); await faults.wait }
+      if (faults.serviceError) throw faults.serviceError
       if (scan) return { pages: numbers.map(number => ({ number, original: '', observation: '小熊' })) }
       if (faults.failLast && numbers[0] === 3) throw new ServiceError('模拟中断')
       return {
@@ -314,6 +315,20 @@ test('后台单页生成时切换绘本，预览与应用只命中原目标页',
 
 const whole = 'prepareBook(book,{level:"auto",style:"story"})'
 const resume = 'prepareBook(book,book.prepResume.plan,false,true)'
+test('正式备课遇到豆包额度用完时保留讲稿，展示恢复时间和切换助手入口', async t => {
+  const { client, faults, calls, shelf, fetchLocal } = await workspace(t)
+  const response = await fetchLocal('/api/provider', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'doubao', model: 'seed-2-2-preview', skipVerify: true }) })
+  assert.equal(response.status, 200)
+  faults.serviceError = new ServiceError('豆包工作近 7 天免费额度已用完，预计 12 月 31 日 07:23 恢复。', 'account')
+  const { run, elements } = await client()
+  await run(whole)
+  assert.equal(calls.length, 1)
+  assert.equal((await shelf.getBook('local-101')).pages[0].script, 'Old line 0.')
+  assert.match(elements['#modal'].innerHTML, /12 月 31 日 07:23 恢复.*选择其他助手/s)
+  assert.doesNotMatch(elements['#modal'].innerHTML, /扫码|重新登录|再试一次|重新从头生成/)
+})
+
 test('提交之前另一扇工作台更换了助手时，先返回助手设置，不读书页也不发起生成', async t => {
   const { client, fetchLocal, calls } = await workspace(t)
   const { run, click, submit } = await client()
@@ -520,6 +535,9 @@ test('流式试备课可逐字节解析中文、无换行结尾和失败消息�
     { message: '没有登录', stage: 'account' })
   await assert.rejects(read(response('{"progress":"开始"}\n'), () => {}), /连接中断/)
   await assert.rejects(read(Response.json({ error: '操作未确认' }, { status: 400 }), () => {}), /操作未确认/)
+  const paused = { error: '免费备课已暂停。', stage: 'account', retryAt: Date.now() + 60000 }
+  for (const res of [response(JSON.stringify(paused)), Response.json(paused, { status: 400 })])
+    await assert.rejects(read(res, () => {}), { message: paused.error, stage: paused.stage, retryAt: paused.retryAt })
 })
 
 test('家长选择助手时保留已选服务，内置入口不重复，登录、看图和试备课状态分开', async t => {
@@ -539,15 +557,69 @@ test('家长选择助手时保留已选服务，内置入口不重复，登录�
   const html = run('assistantList(choicesUI, choicesUI[0], provider, new Map(), false) + serviceButton() + scopeHint()')
   assert.match(html,/WorkBuddy/)
   assert.match(html,/豆包工作/)
-  assert.match(html,/手动讲读/)
+  assert.match(html,/需安装组件/)
   assert.doesNotMatch(html,/CLI|API Key|代理|命令行|saved-id|模型 ID|实测可备课/)
-  assert.equal(run('assistantGuide(choicesUI[2],{},provider,"").action'),'client')
+  assert.equal(run('assistantGuide(choicesUI[2],{},provider,"").action'),'install')
   assert.equal(run("assistantGuide({id:'doubao',availability:'cli'},{loggedIn:false},provider,'demo').action"),'login')
   assert.equal(run("assistantGuide({id:'buddy',availability:'cli'},{status:'login_required'},provider,'').action"),'login')
   assert.equal(run("assistantGuide({id:'custom',availability:'saved'},{},{requiresKey:true,hasKey:false},'demo').action"),'advanced')
   assert.doesNotMatch(run("assistantProblem('account','CodeBuddy CLI 未通过授权。请在终端运行 codebuddy /login。')"),/CLI|终端|login/)
   assert.match(run("assistantProblem('account','额度不足')"),/额度/)
   assert.match(run("assistantProblem('lesson','无法保存或读回')"),/书库/)
+})
+
+test('新家庭优先看到免费备课并能在下载前选择模型，已有助手保持选中，失效型号不从记录补回', async t => {
+  const { client } = await workspace(t)
+  const { run } = await client()
+  const free = { id: 'opencode-free', availability: 'missing', downloadSize: 131326699 }
+  const registry = { local: [{ id: 'codex', availability: 'cli' }, free, { id: 'doubao', availability: 'cli' }], api: [] }
+  const choices = run('assistantChoices'), picker = run('assistantModelChoices'), guide = run('assistantGuide')
+  const current = { provider: 'doubao', model: 'old', ready: true }
+  assert.equal(choices(registry, {})[0].id, free.id)
+  assert.equal(choices(registry, current)[0].id, 'doubao')
+  assert.equal(choices({ local: [{ ...free, downloadSize: undefined }], api: [] }, {}).length, 0)
+  const html = run('assistantList')(choices(registry, {}), free, {}, new Map(), false)
+  assert.match(html, /免费备课/)
+  assert.match(html, /免登录/)
+  assert.match(html, /额度有限/)
+  assert.doesNotMatch(html, /CLI|终端|充值|密钥|推荐/)
+  const list = { detected: true, status: 'ready', models: ['opencode/first-free', 'opencode/other-vl-free'] }
+  assert.equal(picker(free, list, current).value, list.models[0])
+  assert.equal(picker(free, list, current, list.models[1]).value, list.models[1])
+  assert.equal(guide(free, list, current, list.models[0]), null)
+  const stale = { ...free, availability: 'cli', checked: [{ model: 'opencode/removed-free', checkedAt: 8 }] }
+  const unavailable = { status: 'no_free_models', models: [] }
+  assert.equal(picker(stale, unavailable, { provider: free.id, model: 'opencode/paid' }).value, '')
+  assert.match(guide(stale, unavailable, current, '').text, /免费模型/)
+  assert.doesNotMatch(guide(free, { status: 'network_error' }, current, '').text, /安装|登录|高级设置/)
+  const text = '免费备课已暂停。免费额度已用完或请求太频繁，请稍后重试或换个免费模型。不会自动切换到付费模型。'
+  assert.equal(run('assistantProblem')('account', text), text)
+  assert.equal(run('freeQuota')(text), true)
+  const limit = { message: '免费备课已暂停。免费额度暂时受限，建议 12 月 24 日 12:13 后再试。', retryAt: Date.now() + 60000 }
+  const waiting = { ...list, limits: { [list.models[0]]: limit } }
+  const installed = { ...free, availability: 'cli', downloadSize: undefined }
+  assert.equal(guide(installed, waiting, current, list.models[0]).text, limit.message)
+  assert.equal(guide(installed, waiting, current, list.models[0]).action, 'chooseModel')
+  const message = 'OpenCode 免费额度已用完，建议 12 月 24 日 13:24 后再试。不会自动改用付费模型。'
+  const exhausted = { ...waiting, limits: { [list.models[0]]: { ...limit, message } } }
+  assert.equal(run('assistantProblem')('account', message), message)
+  assert.equal(run('freeQuota')(message), true)
+  assert.equal(guide(installed, exhausted, current, list.models[0]).action, 'alternative')
+  assert.equal(guide(installed, exhausted, current, list.models[1]), null)
+  assert.equal(guide(installed, waiting, current, list.models[1]), null)
+  assert.equal(picker(installed, waiting, current, list.models[0]).value, list.models[0])
+  const limited = run('assistantList')([installed], installed, current, new Map([[free.id, waiting]]), false)
+  assert.match(limited, /部分模型受限/)
+  assert.doesNotMatch(limited, /推荐|登录|授权/)
+  waiting.limits[list.models[1]] = limit
+  assert.equal(run('assistantState')(installed, current, waiting), '免费额度受限')
+  assert.equal(guide(installed, waiting, current, list.models[0]).action, 'alternative')
+  limit.retryAt = Date.now() - 1
+  assert.equal(guide(installed, waiting, current, list.models[0]), null)
+  assert.equal(run('assistantState')(installed, current, waiting), '免登录 · 待试备课')
+  assert.match(run("provider = {isLocal:true,provider:'opencode-free',model:'opencode/demo-free',ready:true,visionReady:true};scopeHint()"),
+    /OpenCode 免费模型在线.*可能保留输入/)
+  assert.match(run("provider.dataNotice='该模型会保留数据 30 天。';scopeHint()"), /在线.*保留数据 30 天.*私人信息/)
 })
 
 test('豆包工作本地检查失败时保留手动扫码入口，不能误报断网、已登录或替家长发起授权', async t => {
@@ -575,7 +647,8 @@ test('豆包工作本地检查失败时保留手动扫码入口，不能误报�
   assert.match(prompt.text, /已扫码/)
   assert.doesNotMatch(prompt.text, /网络|CLI|命令行|磁盘|模型/)
   assert.equal(guide({ id: 'workbuddy', availability: 'cli' }, local, current, '').action, undefined)
-  assert.equal(guide({ ...entry, availability: 'desktop-only', downloadSize: 123 }, local, current, '').action, 'client')
+  assert.equal(guide({ ...entry, availability: 'desktop-only', downloadSize: 123 }, local, current, '').action, 'install')
+  assert.equal(guide({ ...entry, availability: 'desktop-only' }, local, current, '').action, 'client')
   const offline = await discover(entry.id, async () => { throw new TypeError('offline') })
   assert.equal(guide(entry, offline, current, '').action, undefined)
   const network = await discover(entry.id, async () => Response.json({ status: 'network_error', models: [] }))
@@ -588,6 +661,11 @@ test('豆包工作本地检查失败时保留手动扫码入口，不能误报�
   assert.equal(state({ ...entry, loginQrFolders: true }, windows, login), '需要登录')
   assert.match(guide(entry, login, current, '').text, /客户端和备课组件分别登录/)
   assert.match(run("assistantProblem('vision','豆包工作未提供直接图片输入，请更新工具。')"), /不能接收图片/)
+  const message = '豆包工作近 7 天免费额度已用完，预计 12 月 31 日 07:23 恢复。'
+  assert.equal(run('assistantProblem')('account', message), message)
+  const exhausted = { status: 'quota_exhausted', loggedIn: true, message }
+  assert.equal(state(entry, current, exhausted), '额度已用完')
+  assert.equal(guide(entry, exhausted, current, '').action, 'alternative')
   const ready = await discover(entry.id, async () => Response.json({ status: 'ready', models: ['test-vision'] }))
   assert.equal(guide(entry, ready, current, ready.models[0]), null)
 })
@@ -611,6 +689,10 @@ test('普通模式可明确选备课模型，切换与重新查找保留有效�
   assert.equal(picker({ ...entry, checked: [] }, info, {}).value, 'second-vl')
   assert.equal(picker({ id: 'custom', availability: 'saved', models: [] }, {}, { provider: 'custom', model: 'manual-vision' }).value, 'manual-vision')
   const doubao = { ...entry, id: 'doubao' }
+  const accountModels = { models: ['other', 'seed-2-2-preview'], detected: true }
+  assert.equal(picker(doubao, accountModels, {}).value, 'seed-2-2-preview')
+  assert.equal(picker(doubao, accountModels, {}, 'other').value, 'other')
+  assert.equal(picker(doubao, accountModels, { provider: 'doubao', model: 'other' }).value, 'other')
   for (const status of ['login_required', 'network_error', 'timeout', 'unavailable', 'local_error', 'error']) {
     const blocked = picker(doubao, { ...info, status }, { ...current, provider: 'doubao' }, 'third')
     assert.equal(blocked.value, '')
@@ -1051,9 +1133,11 @@ test('常用助手缺失时提供安装，区分独立授权、内置组件、�
   assert.equal(ids({ provider: 'claude', model: 'existing' })[0], 'claude')
   for (const id of ['codex', 'agy', 'doubao']) {
     const entry = local.find(x => x.id === id)
+    assert.equal(guide(entry, {}, {}, '').action, 'install')
+    assert.match(guide(entry, {}, {}, '').text, /66 MB/)
     if (id === 'doubao') {
-      assert.equal(guide(entry, {}, {}, '').action, 'client')
-      assert.match(details(entry, 'darwin'), /安装并检查豆包组件（约 66 MB）/)
+      assert.equal(guide({ ...entry, downloadSize: undefined }, {}, {}, '').action, 'client')
+      assert.match(details(entry, 'darwin'), /临时图片/)
       const cli = { ...entry, availability: 'cli' }
       const blocked = { status: 'no_image', loggedIn: false }
       assert.equal(state(cli, {}, blocked), '无法直接传图')
@@ -1062,9 +1146,6 @@ test('常用助手缺失时提供安装，区分独立授权、内置组件、�
         assert.equal(state(cli, {}, { status }), '传图待检查')
         assert.equal(guide(cli, { status }, {}, '').action, 'client')
       }
-    } else {
-      assert.equal(guide(entry, {}, {}, '').action, 'install')
-      assert.match(guide(entry, {}, {}, '').text, /66 MB/)
     }
     const installed = { ...entry, availability: 'cli', loginSupported: true }
     assert.equal(guide(installed, { loggedIn: false }, {}, '').action, 'login')
@@ -1076,6 +1157,9 @@ test('常用助手缺失时提供安装，区分独立授权、内置组件、�
   const buddy = { id: 'buddy', availability: 'cli' }
   const failure = { status: 'login_required' }
   assert.equal(guide(work, failure, {}, '', buddy).action, 'chooseBuddy')
+  const available = guide(work, failure, {}, '', { ...buddy, checked: [{ model: 'passed' }] })
+  assert.match(available.text, /CodeBuddy.*已通过试备课/)
+  assert.doesNotMatch(available.text, /微信|登录/)
   assert.equal(guide(work, failure, {}, '', { ...buddy, bundledIn: 'WorkBuddy', downloadSize: 100 }).action, 'installBuddy')
   assert.equal(state(work, {}, { status: 'suggested' }), '授权待确认')
   assert.equal(guide({ id: 'doubao', availability: 'cli' }, { status: 'storage_error' }, {}, '').action, undefined)

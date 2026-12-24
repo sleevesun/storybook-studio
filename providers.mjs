@@ -2,12 +2,17 @@ import { serviceFailure } from './model-errors.mjs'
 import { apis, tools, ServiceError, modelPattern } from './catalog.mjs'
 import { localModel, requestText, jsonResult } from './local-cli.mjs'
 import { safeEndpoint, localEndpoint } from './endpoints.mjs'
+import { freeModelId } from './opencode-free.mjs'
 export { ServiceError }
 
 export function configuration(data, current = {}) {
   const id = data.provider
   if (!Object.hasOwn(tools, id) && !Object.hasOwn(apis, id)) throw new ServiceError('请选择可用的服务。')
   const model = String(data.model ?? '').trim()
+  if (id === 'opencode-free') {
+    if (!freeModelId(model)) throw new ServiceError('请选择列表中的免费模型。', 'account')
+    if (data.skipVerify) throw new ServiceError('免费备课需要先通过试备课。', 'tool')
+  }
   if (!modelPattern.test(model) || /^(?:auto|default|fallback|router)$/i.test(model)) {
     throw new ServiceError('请指定一个模型 ID，不能使用自动路由。')
   }

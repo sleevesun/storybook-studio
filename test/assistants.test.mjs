@@ -95,6 +95,26 @@ test('豆包明确返回未授权时不再查询模型，已登录但读取失�
   })
   assert.equal(unsupported.status, 'unsupported')
   assert.equal(unsupported.loggedIn, true)
+  const slow = await listDoubaoModels(async arg => {
+    if (arg === 'auth') return '已登录'
+    throw Error('timeout')
+  })
+  assert.equal(slow.loggedIn, true)
+  assert.equal(slow.status, 'timeout')
+})
+
+test('豆包额度提示只提取恢复时间，不能显示账号和链接或让用户反复授权', async () => {
+  const notice = '近 7 天免费额度已用完，预计 **12月31日 07:23** 恢复。private-only https://invalid.example'
+  const failure = serviceFailure('doubao', notice)
+  assert.equal(failure.stage, 'account')
+  assert.match(failure.message, /12 月 31 日 07:23 恢复/)
+  assert.doesNotMatch(failure.message, /private-only|http|登录|扫码/)
+  const info = await listDoubaoModels(async arg => arg === 'auth' ? '已登录' :
+    JSON.stringify({ is_error: true, result: notice }))
+  assert.equal(info.status, 'quota_exhausted')
+  assert.equal(info.message, failure.message)
+  assert.equal(info.loggedIn, true)
+  assert.doesNotMatch(serviceFailure('doubao', '额度已用完，预计13月99日 32:77 恢复').message, /13月|32:77/)
 })
 
 test('豆包授权后列出账号模型，保留展示名和实际型号，过滤无效项且不转发账号资料', async () => {
@@ -270,13 +290,14 @@ test('一键安装使用平台对应的官方签名包清单，独立组件位�
   ]) {
     for (const action of ['install', 'login']) assert.equal(canSetup(id, action), true)
     for (const os of ['darwin', 'win32']) for (const arch of ['arm64', 'x64']) {
-      const pkg = packagePaths(id, os, arch, '/home', null, os === 'darwin' ? dir : 'D:\\App Space')
+      // 模拟目标平台的路径，不能让运行测试的操作系统决定分隔符。
+      const pkg = packagePaths(id, os, arch, '/home', null, os === 'darwin' ? '/Users/测试/App Space' : 'D:\\App Space')
       const supported = id === 'doubao' ? (os === 'darwin') === (arch === 'arm64') :
         !(id === 'buddy' && os === 'win32' && arch === 'arm64')
       assert.equal(Boolean(pkg.managed), supported)
       if (!supported) continue
       const { release, managed, entry } = pkg
-      assert.ok(managed.startsWith(os === 'darwin' ? join(dir, 'assistants') : 'D:\\App Space\\assistants\\'))
+      assert.ok(managed.startsWith(os === 'darwin' ? '/Users/测试/App Space/assistants/' : 'D:\\App Space\\assistants\\'))
       assert.ok(managed.endsWith(entry))
       assert.equal(entry.endsWith('.exe'), os === 'win32')
       assert.equal(new URL(release.url).origin, 'https://' + host)

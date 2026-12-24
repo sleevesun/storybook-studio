@@ -6,12 +6,11 @@ import { tmpdir } from 'node:os'
 import { studio } from '../server.mjs'
 import { ServiceError } from '../catalog.mjs'
 import { createServer } from 'node:http'
-import { inflateSync } from 'node:zlib'
-import { card, verifyVision } from '../vision.mjs'
+import { verifyVision } from '../vision.mjs'
 import { modelRequest } from '../providers.mjs'
 import { attachCoach } from '../public/guide.mjs'
 import { jsonResult } from '../local-cli.mjs'
-import { sampleLesson as sample, stubRuntime } from './guide-fixtures.mjs'
+import { readDigits, sampleLesson as sample, stubRuntime } from './guide-fixtures.mjs'
 
 const a = { provider: 'codex', model: 'demo-vl' }
 const b = { provider: 'buddy', model: 'hy4std' }
@@ -133,6 +132,8 @@ test('助手安装和登录只接受确认后的固定操作，拒绝外部参�
     { provider: 'doubao', action: 'install', confirm: true, url: 'https://example.org/' },
     { provider: 'buddy', action: 'login', confirm: true, args: ['unexpected'] },
     { provider: 'workbuddy', action: 'install', confirm: true },
+    { provider: 'opencode-free', action: 'login', confirm: true },
+    { provider: 'opencode-free', action: 'install', confirm: true, url: 'https://example.org/' },
     { provider: 'codex', action: 'install', confirm: true, dir: '/tmp' },
     { provider: ['agy'], action: 'login', confirm: true },
     { provider: 'toString', action: 'install', confirm: true },
@@ -143,6 +144,29 @@ test('助手安装和登录只接受确认后的固定操作，拒绝外部参�
     method: 'POST', headers: { Origin: 'https://example.org', 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider: 'doubao', action: 'install', confirm: true }),
   })).status, 403)
+})
+
+test('免费备课不能绕过样书试讲，失败后不把仅识图记录作为可用助手', async t => {
+  const free = { provider: 'opencode-free', model: 'opencode/demo-free' }
+  let calls = 0, fail = false
+  const app = await start(t, { invoke: async () => {
+    calls++
+    if (fail) throw new ServiceError('试讲稿缺少英文台词。', 'lesson')
+    return sample()
+  } })
+  const skipped = await app.post({ ...free, skipVerify: true })
+  assert.match(skipped.error, /试备课/)
+  assert.equal((await app.get()).provider, a.provider)
+  assert.equal(calls, 0)
+  assert.equal((await app.post(free)).ready, true)
+  fail = true
+  assert.equal((await app.post({ ...free, test: true })).stage, 'lesson')
+  const current = await app.get()
+  assert.equal(current.ready, false)
+  assert.equal(current.visionReady, false)
+  const blocked = await app.request('prepare', { ...free, mode: 'book' })
+  assert.equal(blocked.status, 409)
+  assert.equal(calls, 2)
 })
 
 test('仅识图、跳过和缺译文都不能冒充备课通过，失败不切换选中的工具', async t => {
@@ -247,23 +271,6 @@ test('Claude 已配置的本机接口拒绝连接，提示启动服务，不发�
   await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://example.invalid/v1' } }))
   await checkClaudeEndpoint(signal, dir)
 })
-
-// 由独立的本机兼容接口从 PNG 读数。校验实际发出的两种图文请求和服务端权限错误。
-function readDigits(png) {
-  const rows = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))
-  function glyph(buf, i) {
-    let pixels = ''
-    for (let y = 0; y < 7; y++) for (let x = 0; x < 5; x++)
-      pixels += buf[(45 + y * 20) * 491 + 43 + i * 112 + x * 16] === 0 ? '1' : '0'
-    return pixels
-  }
-  const known = new Map()
-  for (const digit of '01249') {
-    const example = card(digit.repeat(4))
-    known.set(glyph(inflateSync(example.subarray(41, 41 + example.readUInt32BE(33))), 0), digit)
-  }
-  return [0, 1, 2, 3].map(i => known.get(glyph(rows, i))).join('')
-}
 
 test('兼容接口全流程验证真实双图请求、讲稿、拒绝授权和不切换模型', async t => {
   const received = []

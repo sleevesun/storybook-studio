@@ -77,7 +77,7 @@ export async function verifyVision(call, signal, candidate = {}) {
       signal: combined,
       onActivity: hy4 ? reset : undefined,
       prompt:
-        '两张图片上各有一个四位数，数字是大号黑色 5×7 字形。直接从左至右读图，把第一张的四位数填入 first，第二张填入 second。只能返回 JSON 对象，值为字符串，不调用工具。看不到就填空字符串。',
+        '两张图片上各有一个四位数，数字是大号黑色 5×7 字形。直接从左至右读图，把第一张的四位数填入 first，第二张填入 second。只能返回 JSON 对象，值为字符串，作答时不调用工具。看不到就填空字符串。',
       schema: {
         type: 'object',
         properties: { first: { type: 'string' }, second: { type: 'string' } },

@@ -134,6 +134,11 @@ export const runtimeDefinitions = [
     authCommand: 'agy login',
     desktopApps: isWin ? winApps('Antigravity', 'Antigravity', 'Antigravity.exe') : mac('Antigravity', 'Antigravity', 'Antigravity IDE'),
   }),
+  // 免费入口只使用应用校验过的组件，不复用个人 OpenCode 的账号和插件。
+  define('opencode-free', '免费备课', [], [], {
+    modelDiscovery: 'opencode-free',
+    imageTransport: 'inline',
+  }),
   define('opencode', 'OpenCode', ['opencode'], [], {
     modelDiscovery: 'opencode',
     desktopApps: isWin ? winApps('OpenCode', 'OpenCode', 'OpenCode.exe') : mac('OpenCode', 'OpenCode'),

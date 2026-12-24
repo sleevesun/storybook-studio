@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual, promisify } from 'node:util'
-import { apis, claudeScope, cliCommand, doubaoIssue, executable, removeToolTemp, ServiceError, tools } from './catalog.mjs'
+import { apis, claudeScope, cliCommand, doubaoIssue, executable, removeToolTemp, ServiceError, tools, safeEnv } from './catalog.mjs'
+import { freeEnvironment } from './opencode-free.mjs'
 import { workBuddyBundleFor } from './runtimes.mjs'
 import { serviceFailure } from './model-errors.mjs'
 import { prepare } from './lessons.mjs'
@@ -38,6 +39,7 @@ async function inspect(id, args, signal, stage) {
   try {
     const { stdout } = await run(...cliCommand(exe, args, {
       cwd, signal, timeout: 15000, maxBuffer: 512 * 1024,
+      env: id === 'opencode-free' ? freeEnvironment(safeEnv, cwd) : safeEnv,
     }))
     return stdout
   } catch (e) {
@@ -146,7 +148,8 @@ export async function runReadiness({ candidate, signal, invoke, verify, shelf, t
     running('tool', api ? '核对接口地址和请求格式' : '启动本机工具')
     await tool(candidate, signal)
     if (!api) passed('tool')
-    running('account', api ? '使用测试图确认接口和授权' : '检查登录与模型使用权限')
+    running('account', candidate.provider === 'opencode-free' ? '核对免费模型和服务状态' :
+      api ? '使用测试图确认接口和授权' : '检查登录与模型使用权限')
     await account(candidate, signal)
     let received = false
     const accepted = () => {

@@ -7,8 +7,9 @@ import { networkInterfaces, platform } from 'node:os'
 import { spawn } from 'node:child_process'
 import { clientPage, prepare } from './lessons.mjs'
 import { configuration, modelRequest } from './providers.mjs'
-import { tools, apis, catalog, candidates, ServiceError, executable } from './catalog.mjs'
+import { tools, apis, catalog, candidates, ServiceError, executable, requireFreeModel } from './catalog.mjs'
 import { checkDoubaoImages } from './local-cli.mjs'
+import { freeDataNotice } from './opencode-free.mjs'
 import { workBuddyBundleFor } from './runtimes.mjs'
 import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp as identifyRuntime,
   runReadiness, completeEnglishLesson, matchesLesson } from './readiness.mjs'
@@ -264,6 +265,7 @@ export function studio({
     const current = config
     const dir = await shelf.getShelfDir().catch(() => '')
     const status = describe(current, true, dir)
+    if (current.provider === 'opencode-free') status.dataNotice = freeDataNotice(current.model)
     if (tools[current.provider]?.modelDiscovery === 'buddy')
       status.bundledIn = workBuddyBundleFor(await findExecutable(current.provider))?.app.name
     const check = status.visionReady && await lastCheck(current)
@@ -277,11 +279,26 @@ export function studio({
 
   // 同时打开两个窗口或快速切换卡片时，共用正在进行的查询。查询完成不缓存登录状态。
   const pendingModels = new Map()
-  function findModels(id) {
+  // 等待时间只在本次运行中按型号共享。到期仅解除限制，不能自动再发书页。
+  const freeLimits = new Map()
+  function freeLimit(model) {
+    const issue = freeLimits.get(model)
+    if (issue?.retryAt > Date.now()) return issue
+    freeLimits.delete(model)
+  }
+
+  async function findModels(id) {
     if (!pendingModels.has(id)) {
       pendingModels.set(id, candidates(id, checkDoubaoImages).finally(() => pendingModels.delete(id)))
     }
-    return pendingModels.get(id)
+    const result = await pendingModels.get(id)
+    if (id !== 'opencode-free' || !freeLimits.size) return result
+    const limits = {}
+    for (const model of result.models) {
+      const issue = freeLimit(model)
+      if (issue) limits[model] = { retryAt: issue.retryAt, message: issue.message }
+    }
+    return { ...result, limits }
   }
 
   async function checkedCatalog() {
@@ -358,7 +375,7 @@ export function studio({
       }
       signal.throwIfAborted()
     } catch (e) {
-      if (!signal.aborted) await invalidate(candidate, e.stage === 'lesson')
+      if (!signal.aborted) await invalidate(candidate, e.stage === 'lesson' && candidate.provider !== 'opencode-free')
       throw e
     }
     await rememberChoice(candidate, 'verified', check)
@@ -480,6 +497,13 @@ export function studio({
 
   async function handleRequest(req, res, isLocal, pairing = lanPair) {
     let path = ''
+    let freeModel
+    function checkFreeLimit(candidate) {
+      if (candidate.provider !== 'opencode-free') return
+      freeModel = candidate.model
+      const issue = freeLimit(freeModel)
+      if (issue) throw issue
+    }
     const localPort = req.socket.localPort
     const base = isLocal ? '127.0.0.1:' + localPort : String(req.headers.host || '')
     const headers = {
@@ -801,12 +825,14 @@ export function studio({
             e.stage ||= 'tool'
             throw e
           }
+          checkFreeLimit(candidate)
           const check = await lastCheck(candidate)
           if (data.useChecked && !check) throw new ServiceError(expiredCheck, 'tool')
           if (data.test || (!data.skipVerify && !check)) {
             await runVerification(candidate, ctrl.signal, progress => { if (stream) emit({ check: progress }) })
           } else {
             ctrl.signal.throwIfAborted()
+            if (candidate.provider === 'opencode-free') await requireFreeModel(candidate.model, ctrl.signal)
             await rememberChoice(candidate, check ? 'verified' : 'skipped', check)
           }
           const result = await statusForClient(true)
@@ -828,7 +854,10 @@ export function studio({
           throw new ServiceError('请先选择备课助手并完成授权。', 'account')
         }
         // 工作台可能一直开着，工具在选定后仍可能被升级、移除或切换到另一个安装位置。
+        checkFreeLimit(config)
         const record = recordedCheck(config)
+        if (config.provider === 'opencode-free' && (!record || !config.verified))
+          return send(409, { error: '免费备课需要先通过试备课，请重新选择模型。', stage: 'tool' })
         if (record && record.stamp !== await runtimeStamp(config))
           return send(409, { error: expiredCheck, stage: 'tool' })
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
@@ -859,7 +888,7 @@ export function studio({
         ).catch(async error => {
           if (!ctrl.signal.aborted && modelCalled && selected.verified && error instanceof ServiceError) {
             const permissionLost = ['tool', 'account', 'vision'].includes(error.stage)
-            if (permissionLost || data.mode === 'book') await invalidate(selected, !permissionLost)
+            if (permissionLost || data.mode === 'book') await invalidate(selected, !permissionLost && selected.provider !== 'opencode-free')
           }
           throw error
         })
@@ -872,8 +901,10 @@ export function studio({
         task = null
       }
     } catch (e) {
+      if (freeModel && e instanceof ServiceError && e.retryAt > Date.now()) freeLimits.set(freeModel, e)
       if (res.destroyed) return
       const event = { error: errorText(e, path) }
+      if (freeModel && e instanceof ServiceError && e.retryAt) event.retryAt = e.retryAt
       if (path === '/api/assistant/page' && e instanceof ServiceError && e.repair) event.repair = e.repair
       if (e.stage) event.stage = e.stage
       if (res.headersSent) {

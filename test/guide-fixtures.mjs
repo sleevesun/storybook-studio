@@ -1,3 +1,23 @@
+import { inflateSync } from 'node:zlib'
+import { card } from '../vision.mjs'
+
+// 从实际发出的 PNG 读数，模拟服务拿不到请求里的预期数字。
+export function readDigits(png) {
+  const rows = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))
+  function glyph(buf, i) {
+    let pixels = ''
+    for (let y = 0; y < 7; y++) for (let x = 0; x < 5; x++)
+      pixels += buf[(45 + y * 20) * 491 + 43 + i * 112 + x * 16] === 0 ? '1' : '0'
+    return pixels
+  }
+  const known = new Map()
+  for (const digit of '01249') {
+    const example = card(digit.repeat(4))
+    known.set(glyph(inflateSync(example.subarray(41, 41 + example.readUInt32BE(33))), 0), digit)
+  }
+  return [0, 1, 2, 3].map(i => known.get(glyph(rows, i))).join('')
+}
+
 export const family = {
   opening:'一起找熊。', rhythm:'先慢后快。', caution:'别急着给答案。', reread:'交换角色。', game:'轮流模仿小熊的动作。',
   life:[{phrase:'Look at the bear.',zh:'看小熊。',use:'看到小熊玩偶时说。'}],

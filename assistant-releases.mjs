@@ -1,6 +1,29 @@
 // 从 OpenAI npm 平台包、Antigravity CLI 发布清单、腾讯安装脚本配套校验表和
 // @bytedance/doubao-cli artifacts.json 固定下载地址和摘要。升级须同时核对大小、入口与安装测试。
 export const releases = {
+  // 官方 @opencode/cli 分平台包。只提取当前架构的可执行文件，不运行 npm 安装脚本。
+  'opencode-free': {
+    'win32-x64': {
+      version: '2.6.7', size: 131326699,
+      url: 'https://registry.npmjs.org/@opencode/cli-windows-x64/-/cli-windows-x64-2.6.7.tgz',
+      sha512: '19cc94ee3fb843c4965f7ba79beff5e5b864a767bcdb33020b3bdd1a61b9ccacdef0ea2a141e140ee12502d403c0b5443decd14ce775913b30e641b393242c16',
+    },
+    'win32-arm64': {
+      version: '2.6.7', size: 124010972,
+      url: 'https://registry.npmjs.org/@opencode/cli-windows-arm64/-/cli-windows-arm64-2.6.7.tgz',
+      sha512: '81c449ce8e628c4cbaeee203be0f3f575acb7997c4d6f289510be692679b8c067e131924d2ac1852fdcc09137e0161991cb6a53f9a6505fade1fc4cb17d091d5',
+    },
+    'darwin-x64': {
+      version: '2.6.7', size: 114002153,
+      url: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.6.7.tgz',
+      sha512: '728d091c0f9667e0beff40d8e24b75e51e7e21508e3d62c964efe794e79fe0dc68282eb0eeaecb8eaf58ca44e941f3768dcb0d4cb51ac63175becfa2dfe6400a',
+    },
+    'darwin-arm64': {
+      version: '2.6.7', size: 113754522,
+      url: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.6.7.tgz',
+      sha512: '9a0014c695fb995a50472314684170dbf6d923a1a2552af9e9a082112849187441f806081bd6d9863ffebf85422130a505b5152b1bbc3d5d50e85dad58062d1f',
+    },
+  },
   codex: {
     'darwin-arm64': {
       version: '0.180.0', size: 147801584,

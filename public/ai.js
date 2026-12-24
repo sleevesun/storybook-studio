@@ -2,7 +2,7 @@
 const assistantLabels = {
   workbuddy: 'WorkBuddy', buddy: 'CodeBuddy', doubao: '豆包工作', codex: 'Codex',
   claude: 'Claude', gemini: 'Gemini', qwen: '通义千问', qoder: 'Qoder', kimi: 'Kimi',
-  agy: 'Antigravity', opencode: 'OpenCode', ollama: 'Ollama', custom: '自定义服务',
+  agy: 'Antigravity', 'opencode-free': '免费备课', opencode: 'OpenCode（个人）', ollama: 'Ollama', custom: '自定义服务',
   openai: 'OpenAI', anthropic: 'Claude', google: 'Gemini', ark: '豆包 · 火山方舟',
   aliyun: '通义千问 · 百炼', moonshot: 'Kimi', zhipu: '智谱', minimax: 'MiniMax', deepseek: 'DeepSeek',
 }
@@ -12,7 +12,13 @@ function assistantName(id, bundledIn) {
 }
 
 const commonAssistants = ['codex', 'agy', 'workbuddy', 'doubao']
-const standaloneSetup = ['codex', 'agy', 'buddy', 'doubao']
+const standaloneSetup = ['codex', 'agy', 'buddy', 'doubao', 'opencode-free']
+const freeAssistant = entry => entry?.id === 'opencode-free'
+const needsFreeDownload = entry => freeAssistant(entry) && entry.availability !== 'cli' && !!entry.downloadSize
+function freeLimit(info, model) {
+  const limit = info?.limits?.[model]
+  return limit?.retryAt > Date.now() ? limit : null
+}
 const isWorkBuddy = entry => entry.id === 'workbuddy' || !!entry.bundledIn
 const imageCheckFailed = info => ['image_check_failed', 'component_conflict'].includes(info.status)
 
@@ -29,8 +35,11 @@ function installationGuide(entry) {
 function codeBuddyAlternative(entry, buddy, issue) {
   const why = issue || (entry.availability === 'missing' ? '没有找到 WorkBuddy。' :
     '没有找到兼容的 WorkBuddy 内置组件。')
-  if (buddy?.availability === 'cli' && !buddy.bundledIn)
-    return { text: why + '这台电脑还装有独立的 CodeBuddy，可用微信单独授权。', action: 'chooseBuddy' }
+  if (buddy?.availability === 'cli' && !buddy.bundledIn) {
+    const next = buddy.checked?.length ? '独立的 CodeBuddy 已通过试备课，可以直接选择。' :
+      '这台电脑还装有独立的 CodeBuddy，可用微信单独授权。'
+    return { text: why + next, action: 'chooseBuddy' }
+  }
   if (buddy?.downloadSize)
     return { text: why + '可从腾讯下载独立的 CodeBuddy（约 ' + Math.ceil(buddy.downloadSize / 1000000) +
       ' MB），只装到绘本搭子目录，需单独登录。', action: 'installBuddy' }
@@ -57,6 +66,10 @@ function clientLink(id) {
 
 function assistantDetails(entry, platform) {
   if (!entry || entry.availability === 'saved') return ''
+  if (freeAssistant(entry)) return '<details class="assistantDetails"><summary>免费模型与隐私</summary>' +
+    '<p>通过 OpenCode 在线处理，免登录。免费型号、额度和可用地区会变化。部分模型可能保留输入用于改进服务，请勿上传含私人信息的书页。</p>' +
+    '<p>组件只装在绘本搭子目录，与个人账号分开。额度用完会停下，不会自动切换到付费模型。</p>' +
+    officialLink('查看模型和数据使用说明', 'https://opencode.ai/docs/console/models/') + '</details>'
   const work = isWorkBuddy(entry)
   const id = work ? 'buddy' : entry.id
   const guide = commandGuides[id]
@@ -66,7 +79,7 @@ function assistantDetails(entry, platform) {
     work || entry.componentApp ? '使用 ' + esc(entry.componentApp || entry.bundledIn || 'WorkBuddy') + ' 内置的' : '使用本机的'
   const version = entry.component === 'managed' && entry.packageVersion ? ' ' + esc(entry.packageVersion) : ''
   const about = work ? '安装或更新 WorkBuddy 后可重新查找内置组件。独立 CodeBuddy 有自己的授权，登录它不会给内置组件授权。' :
-    id === 'doubao' ? '只有能直接接收图片的版本才能自动备课。豆包客户端、组件和火山方舟 API 分别授权。' :
+    id === 'doubao' ? '优先直接传图。兼容版本也可以用内置读图功能读取本次生成的临时图片，结束后清理。豆包客户端、组件和火山方舟 API 分别授权。' :
     id === 'buddy' ? '独立组件单独登录，不读取 WorkBuddy 的对话。' : '自动备课使用命令行工具的登录状态，无需打开桌面客户端。'
   const terminal = platform === 'win32' ? 'PowerShell' : '终端'
   const command = (label, text) => '<div class="assistantCommand"><span>' + label + '</span><code>' + esc(text) +
@@ -74,14 +87,10 @@ function assistantDetails(entry, platform) {
   const manual = guide.npm ? command('安装', 'npm install -g ' + guide.npm) :
     command('安装', platform === 'win32' ? 'irm https://antigravity.google/cli/install.ps1 | iex' :
       'curl -fsSL https://antigravity.google/cli/install.sh | bash')
-  const install = id === 'doubao' && !installed && entry.downloadSize ?
-    '<p>安装到绘本搭子目录后会检查传图能力。这个版本可能无法自动备课。</p>' +
-    '<button type="button" class="chip" id="installDoubao">安装并检查豆包组件（约 ' + Math.ceil(entry.downloadSize / 1000000) + ' MB）</button>' : ''
   return '<details class="assistantDetails"><summary>连接方式与手动安装</summary>' +
     '<p>' + origin + ' ' + guide.name + version + '（<code>' + guide.use + '</code>）。' + about + '</p>' +
-    install +
     '<p>手动安装' + (work ? '独立 CodeBuddy' : '') + '时，' + (guide.npm ? '先准备 Node.js 和 npm，' : '先核对官方脚本，') +
-    '在' + terminal + (id === 'doubao' ? '安装，点「重新查找」。确认可以传图后再登录。' :
+    '在' + terminal + (id === 'doubao' ? '安装，点「重新查找」。扫码登录后选择模型试备课。' :
       '依次运行以下命令。已有独立工具可跳过安装。登录后点「重新查找」。') + '</p>' +
     manual + command('登录', guide.login) +
     clientLink(work ? 'workbuddy' : id) +
@@ -97,17 +106,19 @@ function assistantChoices(registry, current) {
     (selected !== 'workbuddy' && buddy.checked?.length && !work?.checked?.length))
   const items = registry.local.filter(x => {
     if (x.transport === 'desktop-bridge') return false
+    if (freeAssistant(x)) return x.availability === 'cli' || !!x.downloadSize || selected === x.id
     if (x.id === 'workbuddy' && legacyBundle) return false
     if (x.id === 'buddy' && work && (x.bundledIn || x.availability !== 'cli') && !legacyBundle && selected !== 'buddy') return false
     return x.availability !== 'missing' || x.id === selected || commonAssistants.includes(x.id)
   })
   const saved = registry.api.find(x => x.id === selected)
   if (saved) items.push({ ...saved, availability: 'saved' })
-  // 首屏优先熟悉的四项。如果都需要安装，先让用户看到已有的其他工具。
+  // 保留已有选择。未配置时优先展示免费入口，另外四项优先展示已安装的助手。
   const installedCommon = items.some(x => x.availability === 'cli' &&
     (isWorkBuddy(x) || commonAssistants.includes(x.id)))
   const rank = entry => {
-    if (entry.id === selected) return 0
+    if (entry.id === selected) return -1
+    if (freeAssistant(entry)) return 0
     if (entry.checked?.length) return 1
     const order = commonAssistants.indexOf(isWorkBuddy(entry) ? 'workbuddy' : entry.id)
     if (order !== -1) return (entry.availability === 'cli' ? 2 : entry.availability === 'desktop-only' ? 6 : 10) + order
@@ -126,11 +137,13 @@ function assistantModel(entry, names, current) {
   if (passed.length) return passed[0].model
   // 候选名称只用于决定首次试讲顺序，不代表已经验证成功。
   const candidates = names.filter(isLessonModel)
+  if (freeAssistant(entry)) return candidates[0] || ''
+  if (entry.id === 'doubao' && candidates.includes('seed-2-2-preview')) return 'seed-2-2-preview'
   return candidates.find(id => /(?:vision|(?:^|[-_.])vl(?:[-_.]|$)|multimodal|^glm-\d+(?:\.\d+)?v\b)/i.test(id)) || candidates[0] || ''
 }
 
 function assistantModelChoices(entry, info = {}, current, draft) {
-  if (!['cli', 'saved'].includes(entry.availability)) return null
+  if (!['cli', 'saved'].includes(entry.availability) && !needsFreeDownload(entry)) return null
   const empty = placeholder => ({ names: [], value: '', placeholder })
   const state = assistantState(entry, current, info)
   if (state === '无法直接传图' || imageCheckFailed(info)) return null
@@ -141,7 +154,7 @@ function assistantModelChoices(entry, info = {}, current, draft) {
   if (['连接中断', '检查超时', '检查未完成', '需要检查', '未读取模型', '存储不可用'].includes(state)) return empty('暂时无法读取模型')
   // 账号返回了明确列表时，不能把已移除的型号或上一个账号的试讲记录补回列表。
   const saved = entry.availability === 'saved'
-  const exact = !saved && (info.detected || entry.id === 'doubao')
+  const exact = !saved && (info.detected || entry.id === 'doubao' || freeAssistant(entry))
   const listed = saved ? entry.models : info.models
   const active = current.provider === entry.id && (saved || current.verification !== 'expired') ? current.model : ''
   const checked = entry.checked || []
@@ -174,9 +187,17 @@ function discoveryWithLogin(entry, info, previous, action) {
 }
 
 function assistantState(entry, current, info = {}) {
+  if (freeAssistant(entry)) {
+    if (info.status === 'no_free_models') return '暂无免费模型'
+    const limited = info.models?.filter(id => freeLimit(info, id)).length
+    if (limited && (!current.ready || current.provider !== entry.id || freeLimit(info, current.model)))
+      return limited === info.models.length ? '免费额度受限' : '部分模型受限'
+    if (needsFreeDownload(entry) && (!info.status || info.status === 'ready')) return '免登录 · 首次需下载'
+  }
+  if (info.status === 'quota_exhausted') return '额度已用完'
   if (info.status === 'no_image') return '无法直接传图'
   if (imageCheckFailed(info)) return '传图待检查'
-  if (entry.id === 'doubao' && ['desktop-only', 'missing'].includes(entry.availability)) return '手动讲读'
+  if (entry.id === 'doubao' && !entry.downloadSize && ['desktop-only', 'missing'].includes(entry.availability)) return '手动讲读'
   if (entry.id === 'doubao' && entry.availability === 'cli' && !entry.loginQrFolders &&
       current.platform === 'win32' && current.isLocal &&
       (info.status === 'local_error' || info.status === 'login_required' || info.loggedIn === false)) return '需要重启'
@@ -197,25 +218,31 @@ function assistantState(entry, current, info = {}) {
       !info.models.includes(current.model)) return '需换模型'
   if (current.provider === entry.id && current.model) return current.ready ? '正在使用' : '待试备课'
   if (entry.checked?.length) return '已通过试备课'
+  if (freeAssistant(entry)) return '免登录 · 待试备课'
   if (info.loggedIn === true) return '已登录 · 待试讲'
   if (isWorkBuddy(entry) || entry.id === 'buddy') return '授权待确认'
   return '已找到'
 }
 
 function assistantList(items, selected, current, results, expanded) {
-  const subset = expanded ? items : items.slice(0, 4)
+  const free = items.find(freeAssistant)
+  const limit = free ? 5 : 4
+  const ordered = free ? [free, ...items.filter(x => x !== free)] : items
+  const subset = expanded ? ordered : ordered.slice(0, limit)
   if (!expanded && !subset.some(entry => entry.id === selected.id)) subset[subset.length - 1] = selected
   const cards = subset.map(entry => {
     const status = assistantState(entry, current, results.get(entry.id))
     const checked = status === '正在使用' || status === '已通过试备课'
+    const showLimit = freeAssistant(entry) && status.startsWith('免登录')
     return '<button type="button" class="assistantChoice" data-assistant="' + esc(entry.id) +
       '" aria-pressed="' + (entry.id === selected.id) + '"><span><strong>' +
-      esc(assistantName(entry.id, entry.bundledIn)) + '</strong><small' + (checked ? ' class="passed"' : '') + '>' +
+      esc(assistantName(entry.id, entry.bundledIn)) + (showLimit ? '<em>额度有限</em>' : '') +
+      '</strong><small' + (checked ? ' class="passed"' : '') + '>' +
       status + '</small></span><i aria-hidden="true">' + icon('Check', 14) + '</i></button>'
   }).join('')
   return '<div class="assistantList" role="group" aria-label="备课助手">' + cards + '</div>' +
-    (items.length > 4 ? '<button type="button" class="assistantMore" aria-expanded="' + expanded + '">' +
-      (expanded ? '收起列表' : '查看其他助手（' + (items.length - 4) + '）') + icon('ChevronDown', 15) + '</button>' : '')
+    (items.length > limit ? '<button type="button" class="assistantMore" aria-expanded="' + expanded + '">' +
+      (expanded ? '收起列表' : '查看其他助手（' + (items.length - limit) + '）') + icon('ChevronDown', 15) + '</button>' : '')
 }
 
 function trialPreview(sample) {
@@ -227,7 +254,13 @@ function trialPreview(sample) {
     '<p class="trialZh">' + esc(p.questionZh) + '</p></div></article>').join('') + '</details>'
 }
 
+const doubaoQuota = message => /^豆包工作(?:近 7 天免费|可用)额度已用完/.test(message)
+const freeQuota = message => /^(?:免费备课.*|OpenCode )免费额度/.test(message)
+const freeExhausted = message => /^OpenCode 免费额度已用完/.test(message)
+
 function assistantProblem(stage, message) {
+  if (doubaoQuota(message) || freeQuota(message) || /^免费备课/.test(message)) return message
+  if (/未读全本次图片|无法核对读取的图片|没有进入只读模式/.test(message)) return message
   if (/服务配置不一致/.test(message)) return '豆包的另一个组件正在运行。请等其他任务完成后重新查找。'
   if (/^(上次试备课记录已失效|备课助手已变化)/.test(message)) return message
   if (/额度|频繁|用量/.test(message)) return '助手的使用额度不足或请求太频繁。请稍后重试，或换一个助手。'
@@ -251,6 +284,18 @@ function assistantGuide(entry, info, current, model, buddy) {
   const name = assistantName(entry.id, entry.bundledIn)
   const state = assistantState(entry, current, info)
   const isWork = isWorkBuddy(entry)
+  if (freeAssistant(entry)) {
+    const limit = freeLimit(info, model)
+    // OpenCode 的免费额度可能由多个型号共用。明确用完时先提供其他助手，型号仍可手动选择。
+    if (limit) return { text: limit.message, retryAt: limit.retryAt,
+      action: !freeExhausted(limit.message) && info.models?.some(id => !freeLimit(info, id)) ? 'chooseModel' : 'alternative' }
+    if (!needsFreeDownload(entry) && entry.availability !== 'cli')
+      return { text: '这台电脑暂时无法安装免费备课组件，请选择其他助手。' }
+    if (!model) return { text: info.message || (info.status === 'no_free_models' ?
+      '暂时没有可用的免费模型，请稍后重新查找。' : '未能读取免费模型。请检查网络后点「重新查找」。') }
+    return null
+  }
+  if (state === '额度已用完') return { text: info.message, action: 'alternative' }
   if (imageCheckFailed(info)) return { text: info.status === 'component_conflict' ?
     '另一个豆包组件正在运行，暂时无法检查传图。' : '暂时无法检查豆包能否直接接收书页。', action: 'client' }
   if (state === '无法直接传图' || state === '手动讲读') return {
@@ -357,6 +402,7 @@ function providerName() {
 }
 
 function canPrepare() {
+  if (provider.provider === 'opencode-free' && !provider.ready) return false
   return provider.provider && provider.model && !provider.loginRequired && (!provider.requiresKey || provider.hasKey) &&
     (provider.visionReady || provider.verification === 'skipped')
 }
@@ -411,10 +457,11 @@ const scopeHint = () =>
   '<p class="sub privacy">' +
   icon('Info', 15) +
   '<span>' +
-  esc(providerName()) +
+  (provider.provider === 'opencode-free' ? 'OpenCode 免费模型在线' : esc(providerName())) +
   (provider.provider === 'ollama'
     ? ' 在本机离线处理。'
-    : ' 处理书页、讲稿、年龄、听说水平和家长讲读偏好，不发送档案昵称、收藏、笔记和录音。') +
+    : '处理书页、讲稿、年龄、听说水平和家长讲读偏好，不发送档案昵称、收藏、笔记和录音。') +
+  (provider.provider === 'opencode-free' ? (esc(provider.dataNotice || '部分免费模型可能保留输入。') + '请勿上传含私人信息的书页。') : '') +
   (provider.verification === 'skipped' ? ' 已跳过试备课。' : '') +
   '</span></p>') + '</div>'
 
@@ -466,6 +513,7 @@ function localToolGroups(entries) {
   const groups = { cli: [], desktop: [], missing: [] }
   for (const entry of entries) {
     if (entry.transport === 'desktop-bridge') continue
+    if (freeAssistant(entry) && entry.availability !== 'cli') continue
     if (entry.id === 'workbuddy' && entry.availability !== 'cli') continue
     if (entry.id === 'workbuddy' && entries.some(x => x.id === 'buddy' && x.bundledIn) && provider.provider === 'buddy') continue
     if (entry.id === 'buddy' && entry.bundledIn && entries.some(x => x.id === 'workbuddy') && provider.provider !== 'buddy') continue
@@ -569,7 +617,7 @@ async function settings(initialTab = 'model') {
     const paneModel = $('#stab-model')
     paneModel.innerHTML = `<div class="prefHead"><h3 id="assistantHeading">选择备课助手</h3><button id="rescan" type="button" class="chip">${icon('RefreshCw', 14)}重新查找</button></div>
       <section id="assistantArea"></section>
-      <label id="guidedPicker" hidden><span>备课模型</span><select id="guidedModel" aria-label="备课模型"></select></label>
+      <label id="guidedPicker" hidden><span>备课模型</span><select id="guidedModel" aria-label="备课模型" aria-describedby="testStatus"></select></label>
       <div id="advancedModel" hidden>
         <div class="sourceTabs" role="tablist" aria-label="模型来源"><button type="button" role="tab" data-source="local" aria-selected="true">${icon('Monitor', 16)}本机工具</button><button type="button" role="tab" data-source="api" aria-selected="false">${icon('LockKeyhole', 16)}API Key / 本机代理</button></div>
         <section id="pickArea"></section>
@@ -597,9 +645,7 @@ async function settings(initialTab = 'model') {
     function renderHelp(entry) {
       help.innerHTML = assistantDetails(entry, provider.platform)
       help.hidden = !help.innerHTML
-      const install = help.querySelector('#installDoubao')
-      if (install) install.onclick = () => runSetup('install', 'doubao')
-      if (!help.hidden && canUseClient()) {
+      if (!help.hidden && canUseClient() && !freeAssistant(entry)) {
         help.insertAdjacentHTML('beforeend', btn('clientPage', '用客户端讲本页', 'modeSwitch'))
       }
       for (const button of help.querySelectorAll('.assistantCommand button')) {
@@ -636,10 +682,16 @@ async function settings(initialTab = 'model') {
     let registry = null
     let source = provider.requiresKey || provider.provider === 'custom' ? 'api' : 'local'
     let generation = 0
+    let retryTimer
+    modal.addEventListener('close', () => clearTimeout(retryTimer), { once: true })
 
     function setMetric(txt, cls = '') {
+      clearTimeout(retryTimer)
       metric.className = cls
-      metric.textContent = txt
+      // 窄屏可能截断下拉框中的型号后缀，试讲前单独展示留存说明。
+      const form = (selected || advanced) && (cls === 'good' || (!cls && txt)) && readModelForm()
+      const dataNotice = form?.provider === 'opencode-free' && results.get(form.provider)?.modelNotices?.[form.model]
+      metric.textContent = txt + (dataNotice || '')
       const example = cls === 'good' && samples.get(checkedAt(readModelForm()))
       trialResult.innerHTML = example ? trialPreview(example) : ''
       trialResult.hidden = !trialResult.innerHTML
@@ -669,8 +721,11 @@ async function settings(initialTab = 'model') {
     const rail = $('#modelChecks')
     const stopBtn = $('#stopProbe')
     const elapsed = $('#checkElapsed')
-    const stageNames = () => [advanced ? (source === 'api' ? '接口' : '工具') : '连接',
-      (advanced ? $('#source')?.value : selected?.id) === 'ollama' ? '服务' : '账号', '识图', '试备课']
+    const stageNames = () => {
+      const id = advanced ? $('#source')?.value : selected?.id
+      return [advanced ? (source === 'api' ? '接口' : '工具') : '连接',
+        id === 'opencode-free' ? '模型' : id === 'ollama' ? '服务' : '账号', '识图', '试备课']
+    }
     const progressLabels = { pending: '待检测', running: '检测中', passed: '已通过', failed: '未通过' }
     function drawChecks(states = {}) {
       rail.hidden = false
@@ -704,8 +759,10 @@ async function settings(initialTab = 'model') {
       const current = same && !!checked
       saveBtn.hidden = false
       $('#modelOrigin').hidden = !!checked
-      skip.closest('label').hidden = !!checked
-      if (checked) skip.checked = false
+      skip.closest('label').hidden = !!checked || f.provider === 'opencode-free'
+      if (checked || f.provider === 'opencode-free') skip.checked = false
+      const limit = freeLimit(results.get(f.provider), f.model)
+      if (limit) return showGuide({ text: limit.message, retryAt: limit.retryAt })
       saveBtn.disabled = !f.model
       probeBtn.hidden = !checked
       const all = Object.fromEntries(stages.map(k => [k, 'passed']))
@@ -764,6 +821,7 @@ async function settings(initialTab = 'model') {
         const name = names.indexOf(title) !== names.lastIndexOf(title) ? title + ' (' + id + ')' : title
         const active = provider.provider === selected.id && provider.model === id && provider.ready
         const passed = selected.checked?.some(record => record.model === id)
+        if (freeLimit(info, id)) return [id, name + ' · 稍后再试']
         return [id, name + (active ? ' · 正在使用' : passed ? ' · 已通过试备课' : '')]
       })
       modelSelect.innerHTML = opt(options, guidedModel)
@@ -775,11 +833,28 @@ async function settings(initialTab = 'model') {
       describeAssistant()
     }
 
+    function offerModelPicker() {
+      extras.hidden = false
+      extras.innerHTML = '<button type="button" class="chip">' + (freeAssistant(selected) ? '换个免费模型' : '换个模型') + '</button>'
+      extras.querySelector('button').onclick = () => {
+        modelSelect.focus()
+        modelSelect.scrollIntoView({ block: 'nearest' })
+        try { modelSelect.showPicker?.() } catch {}
+      }
+    }
+
     function showGuide(guide) {
       rail.hidden = probeBtn.hidden = saveBtn.hidden = true
       saveBtn.disabled = true
-      setMetric(guide.text)
+      setMetric(guide.text, guide.retryAt ? 'bad' : '')
+      // 等待结束只恢复按钮，不代替家长重新开始试讲。
+      if (guide.retryAt) retryTimer = setTimeout(() => {
+        if (!modal.open || !pickArea.isConnected || testController) return
+        if (!advanced) renderChoices()
+        describeSelection()
+      }, guide.retryAt - Date.now())
       extras.hidden = !guide.action
+      if (guide.action === 'chooseModel') return offerModelPicker()
       if (guide.action === 'client') {
         if (canUseClient()) {
           help.querySelector('.modeSwitch')?.remove()
@@ -816,7 +891,7 @@ async function settings(initialTab = 'model') {
       }
     }
 
-    async function runSetup(action, target = selected?.id) {
+    async function runSetup(action, target = selected?.id, trialModel) {
       if (testController || !standaloneSetup.includes(target) || advanced) return
       const name = assistantName(target)
       const control = testController = new AbortController()
@@ -829,6 +904,7 @@ async function settings(initialTab = 'model') {
       setMetric(installing ? '正在连接 ' + name + ' 下载服务…' :
         target === 'buddy' ? '请在腾讯页面用微信扫码，并在手机上确认登录。登录页约 5 分钟内有效。' :
         target === 'doubao' ? '正在获取登录二维码…' : '请在浏览器中完成 ' + name + ' 登录…', 'checking')
+      if (trialModel) saveBtn.hidden = true
       extras.hidden = true
       extras.innerHTML = ''
       stopBtn.focus({ preventScroll: true })
@@ -847,9 +923,11 @@ async function settings(initialTab = 'model') {
             loginImage.querySelector('img').src = event.qr
             // 图片已预留正方形空间。矮窗口同时露出二维码和下方的取消按钮。
             if (!paneModel.hidden) stopBtn.scrollIntoView({ block: 'end' })
-          } else if (event.unpacking) setMetric('校验通过，正在安装到本机…', 'checking')
+          } else if (event.retrying) setMetric('下载中断，正在重新连接…', 'checking')
+          else if (event.unpacking) setMetric('校验通过，正在安装到本机…', 'checking')
           else if (event.percent != null) setMetric('正在下载 ' + name + ' 组件 · ' + event.percent + '%', 'checking')
         })
+        control.signal.throwIfAborted()
         done = true
       } catch (e) {
         if (assistantArea.isConnected) {
@@ -867,7 +945,7 @@ async function settings(initialTab = 'model') {
         if (done && assistantArea.isConnected) {
           extras.hidden = true
           extras.innerHTML = ''
-          scan(action, target)
+          scan(action, target, trialModel)
         } else if (assistantArea.isConnected && !paneModel.hidden) {
           extras.querySelector('button')?.focus()
         }
@@ -898,7 +976,16 @@ async function settings(initialTab = 'model') {
           selected.id === provider.provider && provider.verification === 'expired' ? '助手有变化，请重新试备课。' :
           current && provider.verification === 'failed' ? '上次检测未通过。' :
           current && provider.verification === 'skipped' ? '之前跳过了检测。' : ''
-        const route = isWorkBuddy(selected) ? '将用 WorkBuddy 内置组件试讲，确认账号权限。' :
+        if (freeAssistant(selected)) {
+          const download = needsFreeDownload(selected)
+          saveBtn.textContent = download ? '下载并免费试讲' : '免费试讲并使用'
+          rail.hidden = download
+          const size = download ? '首次下载约 ' + Math.ceil(selected.downloadSize / 1000000) + ' MB。' : ''
+          setMetric(intro + size + '试讲只发两张测试图和两页样书给 OpenCode 在线模型，通过后启用。')
+          return
+        }
+        const route = info.imageTransport === 'attachments' ? '豆包会读取本次临时图片，结束后清理。' :
+          isWorkBuddy(selected) ? '将用 WorkBuddy 内置组件试讲，确认账号权限。' :
           selected.id === 'buddy' ? (info.loggedIn ? '微信登录成功。' : '首次使用请先微信登录，已登录可直接试讲。') : ''
         setMetric(intro + route + '用两张测试图和两页样书试讲，不会发送你的绘本。' +
           (selected.id === 'ollama' ? '在这台电脑上完成。' : '会使用助手额度。') + '通过后自动启用。')
@@ -913,6 +1000,11 @@ async function settings(initialTab = 'model') {
     function recordDiscovery(entry, result, action) {
       const info = discoveryWithLogin(entry, result, results.get(entry.id), action)
       results.set(entry.id, info)
+      if (freeAssistant(entry) && provider.provider === entry.id &&
+          (info.status === 'no_free_models' || (info.detected && !info.models.includes(provider.model)))) {
+        provider = { ...provider, ready: false, visionReady: false, verification: 'expired' }
+        refreshBadge()
+      }
       if (info.detected && Array.isArray(info.models)) {
         if (!info.models.includes(modelDrafts.get(entry.id))) modelDrafts.delete(entry.id)
         if (entry.checked) entry.checked = entry.checked.filter(record => info.models.includes(record.model))
@@ -928,7 +1020,7 @@ async function settings(initialTab = 'model') {
       }
     }
 
-    async function chooseAssistant(id, setupAction) {
+    async function chooseAssistant(id, setupAction, trialModel) {
       const n = ++generation
       const items = assistantChoices(registry, provider)
       selected = items.find(x => x.id === id) || items[0]
@@ -943,14 +1035,22 @@ async function settings(initialTab = 'model') {
       }
       source = selected.availability === 'saved' ? 'api' : 'local'
       renderChoices()
-      if (selected.availability === 'cli') {
-        setMetric('正在检查 ' + assistantName(selected.id, selected.bundledIn) + '…', 'checking')
+      if (selected.availability === 'cli' || needsFreeDownload(selected)) {
+        setMetric(freeAssistant(selected) ? '正在查找免费且能看图的模型…' :
+          selected.id === 'doubao' ? '正在检查豆包工作并读取模型，首次连接可能需要几十秒…' :
+          '正在检查 ' + assistantName(selected.id, selected.bundledIn) + '…', 'checking')
         const info = await discoverAssistant(selected.id)
         if (n !== generation || !assistantArea.isConnected) return
         recordDiscovery(selected, info, setupAction)
         renderChoices()
       }
       describeAssistant()
+      if (trialModel && freeAssistant(selected) && !paneModel.hidden) {
+        // 只延续用户明确发起的那一次下载和试讲。安装期间型号下架或切换了助手就停下。
+        if (selected.availability === 'cli' && trialModel === guidedModel && !saveBtn.disabled)
+          return submitModel(true)
+        if (guidedModel) setMetric('免费模型列表已变化，未开始试讲。请重新选择模型。', 'bad')
+      }
       if (setupAction && !paneModel.hidden) {
         const next = guidedModel ? modelSelect : extras.querySelector('button')
         next?.focus()
@@ -980,12 +1080,18 @@ async function settings(initialTab = 'model') {
     }
 
     function modelOptions(entry, names, chosen) {
+      if (freeAssistant(entry)) {
+        const labels = results.get(entry.id)?.modelLabels || {}
+        return opt(names.map(id => [id, labels[id] || id]), names.includes(chosen) ? chosen : names[0])
+      }
       const passed = source === 'local' ? (entry.checked || []).map(r => r.model) : []
       const others = [...new Set([...names, ...(chosen && chosen !== 'manual' ? [chosen] : [])])].filter(id => !passed.includes(id))
       const selected = chosen || passed[0] || others[0] || 'manual'
-      const options = others.map(id => [id, id])
+      const labels = results.get(entry.id)?.modelLabels || {}
+      const title = id => Object.hasOwn(labels, id) ? labels[id] + ' (' + id + ')' : id
+      const options = others.map(id => [id, title(id)])
       const group = passed.length
-        ? '<optgroup label="实测可备课">' + opt(passed.map(id => [id, '✓ ' + id]), selected) + '</optgroup>' : ''
+        ? '<optgroup label="实测可备课">' + opt(passed.map(id => [id, '✓ ' + title(id)]), selected) + '</optgroup>' : ''
       return group + (group && options.length ? '<optgroup label="其他候选">' + opt(options, selected) + '</optgroup>' :
         opt(options, selected)) + opt([['manual', '输入其他模型 ID…']], selected)
     }
@@ -1066,7 +1172,7 @@ async function settings(initialTab = 'model') {
         ${label('模型', '<select id="modelChoice" name="choice" disabled><option>正在读取可用模型…</option></select>')}
         <div id="manual" hidden><input name="manual" placeholder="输入支持看图的模型 ID" maxlength="120" spellcheck="false"></div>
         <small id="modelOrigin"></small>${secret}
-        <label class="tick smallTick"><input type="checkbox" id="skipVerify"><span>跳过检测，直接使用这个模型</span></label>`
+        <label class="tick smallTick"${freeAssistant(entry) ? ' hidden' : ''}><input type="checkbox" id="skipVerify"><span>跳过检测，直接使用这个模型</span></label>`
       setMetric('')
       rail.hidden = true
       saveBtn.disabled = true
@@ -1100,8 +1206,9 @@ async function settings(initialTab = 'model') {
         if (!res.ok) throw Error(info.error)
         recordDiscovery(entry, info)
         $('#source').selectedOptions[0].textContent = toolLabel(entry)
-        if (info.status === 'no_image' || imageCheckFailed(info)) {
-          $('#modelChoice').innerHTML = '<option>' + (imageCheckFailed(info) ? '传图待检查' : '无法直接传图') + '</option>'
+        if (['no_image', 'quota_exhausted'].includes(info.status) || imageCheckFailed(info) ||
+            (freeAssistant(entry) && !info.models?.length)) {
+          $('#modelChoice').innerHTML = '<option>' + assistantState(entry, provider, info) + '</option>'
           $('#skipVerify').closest('label').hidden = true
           saveBtn.hidden = true
           setMetric(info.message, 'bad')
@@ -1121,6 +1228,11 @@ async function settings(initialTab = 'model') {
         )
       } catch {
         if (call === generation && modal.open && panel === 'settings' && pickArea.isConnected) {
+          if (freeAssistant(entry)) {
+            $('#modelChoice').innerHTML = '<option>暂时无法读取免费模型</option>'
+            $('#skipVerify').closest('label').hidden = saveBtn.hidden = true
+            return setMetric('请检查网络后重新查找免费模型。', 'bad')
+          }
           fillModels(entry, entry.models, '暂时没有读取到模型列表，可直接选择候选或手动输入模型 ID。')
         }
       }
@@ -1158,7 +1270,7 @@ async function settings(initialTab = 'model') {
       chooseSource()
     }
 
-    async function scan(setupAction, target) {
+    async function scan(setupAction, target, trialModel) {
       const current = target || (advanced ? $('#source')?.value : selected?.id)
       help.hidden = true
       picker.hidden = true
@@ -1183,7 +1295,7 @@ async function settings(initialTab = 'model') {
         results.clear()
         toggle.disabled = false
         if (advanced) drawSource(current)
-        else chooseAssistant(current, setupAction)
+        else chooseAssistant(current, setupAction, trialModel)
       } catch {
         if (generation === n && pickArea.isConnected) {
           area.innerHTML = ''
@@ -1202,6 +1314,10 @@ async function settings(initialTab = 'model') {
       if (testController || (saveBtn.disabled && !forceTest)) return
       const f = readModelForm()
       if (!f.provider || !f.model || (advanced && $('#modelChoice').disabled)) return
+      if (!advanced && needsFreeDownload(selected)) {
+        modelDrafts.set(f.provider, f.model)
+        return runSetup('install', f.provider, f.model)
+      }
       if (!forceTest && currentForm(f) && checkedAt(f)) return closeModal()
       const control = new AbortController()
       testController = control
@@ -1241,7 +1357,8 @@ async function settings(initialTab = 'model') {
           states[stage] = status
           drawChecks(states)
           if (detail) setMetric(advanced ? detail : ({
-            tool: '正在连接助手…', account: '正在确认账号授权…', vision: '正在核对两张测试图…',
+            tool: '正在连接助手…', account: f.provider === 'opencode-free' ? '正在核对免费模型…' : '正在确认账号授权…',
+            vision: '正在核对两张测试图…',
             lesson: detail.includes('保存') ? '正在检查讲稿能否保存并重新打开…' : '正在为两页样书编写讲稿和家长提示…',
           })[stage], 'checking')
         })
@@ -1269,8 +1386,14 @@ async function settings(initialTab = 'model') {
             updateChecked(f, null)
           }
           const reason = e instanceof TypeError ? '本机服务连接中断。' : e.message
+          if (f.provider === 'opencode-free' && e.retryAt > Date.now()) {
+            const info = results.get(f.provider) || {}
+            const limits = { ...info.limits, [f.model]: { retryAt: e.retryAt, message: reason } }
+            results.set(f.provider, { ...info, limits })
+          }
           noImageInput = e.stage === 'vision' && reason.includes('未提供直接图片输入')
-          retryModel = e.stage === 'vision' || e.stage === 'lesson' || /无法使用所选模型|没有选中指定模型/.test(reason)
+          retryModel = e.stage === 'vision' || e.stage === 'lesson' || freeQuota(reason) ||
+            /无法使用所选模型|没有选中指定模型|其他免费模型/.test(reason)
           failure = advanced ? (failed >= 0 ? stageNames()[failed] + '未通过。' : '') + reason :
             assistantProblem(e.stage, reason)
           if (source === 'local' && e.stage === 'account' && /未通过授权|未登录|登录已过期|需要登录|未获授权/.test(reason)) {
@@ -1279,6 +1402,8 @@ async function settings(initialTab = 'model') {
           }
           if (!advanced && f.provider === 'doubao' && reason.includes('安全存储'))
             recordDiscovery(selected, { status: 'storage_error' })
+          if (!advanced && f.provider === 'doubao' && doubaoQuota(reason))
+            recordDiscovery(selected, { ...results.get(f.provider), status: 'quota_exhausted', message: reason })
           if (!advanced && e.stage === 'tool' && reason.includes('记录已失效')) selected.checked = []
         }
         await refreshProvider()
@@ -1290,25 +1415,17 @@ async function settings(initialTab = 'model') {
           elapsed.hidden = stopBtn.hidden = true
           if (!advanced) renderChoices()
           describeSelection()
-          if (failure) {
+          if (failure && !freeLimit(results.get(f.provider), f.model)) {
             const guide = !advanced && assistantGuide(selected, results.get(f.provider) || {}, provider, guidedModel,
               registry.local.find(x => x.id === 'buddy'))
             if (guide) showGuide(guide)
-            else if (!advanced && noImageInput) {
+            else if (!advanced && (noImageInput || freeExhausted(failure))) {
               showGuide({ text: failure + ' 本次未切换助手。', action: 'alternative' })
               metric.className = 'bad'
             } else {
               drawChecks(states)
               setMetric(failure + (advanced ? '' : ' 本次未切换助手。'), 'bad')
-              if (!advanced && modelSelect.options.length > 1 && retryModel) {
-                extras.hidden = false
-                extras.innerHTML = '<button type="button" class="chip">换个模型</button>'
-                extras.querySelector('button').onclick = () => {
-                  modelSelect.focus()
-                  modelSelect.scrollIntoView({ block: 'nearest' })
-                  try { modelSelect.showPicker?.() } catch {}
-                }
-              }
+              if (!advanced && modelSelect.options.length > 1 && retryModel) offerModelPicker()
             }
           }
           if (stopped) setMetric('已停止检测，保留之前的助手设置。')
@@ -1331,7 +1448,8 @@ async function settings(initialTab = 'model') {
     probeBtn.onclick = () => {
       if (advanced) return submitModel(true)
       probeBtn.hidden = true
-      setMetric('将重新用测试图和两页样书试讲。' + (selected.id === 'ollama' ? '' : '这会使用助手额度。'))
+      setMetric('将重新用测试图和两页样书试讲。' + (selected.id === 'ollama' ? '' :
+        freeAssistant(selected) ? '这会使用所选模型的免费额度。' : '这会使用助手额度。'))
       extras.hidden = false
       extras.innerHTML = '<button type="button" class="chip">确认重新试备课</button>'
       extras.querySelector('button').onclick = () => submitModel(true)
@@ -1832,9 +1950,11 @@ async function generate(payload, signal, { onProgress, onBatch }) {
 }
 
 async function readModelStream(r, onEvent) {
+  const problem = info => Object.assign(Error(info.error || '服务暂时不可用，请稍后重试。'),
+    { stage: info.stage, retryAt: info.retryAt })
   if (!r.ok) {
     const info = await r.json()
-    throw Object.assign(Error(info.error || '服务暂时不可用，请稍后重试。'), { stage: info.stage })
+    throw problem(info)
   }
   // 一些内嵌浏览器仅提供 TextDecoder。跨数据块保留未读完的中文字符和事件。
   const reader = r.body.getReader()
@@ -1848,7 +1968,7 @@ async function readModelStream(r, onEvent) {
     for (const line of lines) {
       if (!line.trim()) continue
       const event = JSON.parse(line)
-      if (event.error) throw Object.assign(Error(event.error), { stage: event.stage })
+      if (event.error) throw problem(event)
       await onEvent(event)
       if (event.result) output = event.result
     }
@@ -2279,6 +2399,7 @@ async function prepareBook(b, f, single = false, useResume = false) {
       notice('《' + b.name + '》' + (pending ? failedWrite : message))
       return
     }
+    const quota = doubaoQuota(message) || freeQuota(message)
     const mayResume = cp && resumeMatches(b, f) && !message.includes('无法沿用')
     retry = (resumeFlag) => prepareBook(b, f, single, Boolean(resumeFlag))
     popup(
@@ -2287,8 +2408,10 @@ async function prepareBook(b, f, single = false, useResume = false) {
       '<p class="sub">' + esc(message) + '</p>' +
       (pending ? '<p>' + failedWrite + '</p>' : '<p>' + esc(progress || '原来的书页、讲稿和笔记都还在。') + '</p>') +
       '<div class="row wrapRow">' + btn('close', '返回备课台', 'ghost') +
-      (serviceIssue && !pending ? btn('settings:model', '检查备课助手', 'ghost') : '') +
+      (serviceIssue && !pending ? quota ? primary('settings:model', freeQuota(message) && !freeExhausted(message) ? '选择其他模型' : '选择其他助手') :
+        btn('settings:model', '检查备课助手', 'ghost') : '') +
       (pending ? (reloadReason ? primary('reviewreload', '查看更新') : primary('resave', '重试保存')) :
+        quota ? '' :
         (mayResume ? primary('retry:resume', '从断点继续', 'SkipForward') : '') +
         btn('retry:fresh', cp ? '重新从头生成' : '再试一次', mayResume ? 'ghost' : 'primary')) +
       '</div>',
