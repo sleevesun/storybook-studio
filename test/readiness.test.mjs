@@ -146,7 +146,28 @@ test('助手安装和登录只接受确认后的固定操作，拒绝外部参�
   })).status, 403)
 })
 
-test('免费备课不能绕过样书试讲，失败后不把仅识图记录作为可用助手', async t => {
+test('免费模型未给出等待时间时保留已通过的试讲，模型失效仍需重新验证', async t => {
+  const { serviceFailure } = await import('../model-errors.mjs')
+  const free = { provider: 'opencode-free', model: 'opencode/demo-free', test: true }
+  let cause = ''
+  const app = await start(t, { invoke: async () => {
+    if (cause) throw serviceFailure(free.provider, cause)
+    return sample()
+  } })
+  const verified = await app.post(free)
+  assert.equal(verified.ready, true)
+  cause = 'Free usage limit reached'
+  assert.match((await app.post(free)).error, /免费额度已用完/)
+  await app.server.hydrate()
+  const saved = await app.get()
+  assert.equal(saved.checkedAt, verified.checkedAt)
+  assert.equal(saved.freeLimit, undefined)
+  cause = 'invalid model'
+  assert.equal((await app.post(free)).stage, 'account')
+  assert.equal((await app.get()).checkedAt, null)
+})
+
+test('免费试用不能绕过样书试讲，失败后不把仅识图记录作为可用助手', async t => {
   const free = { provider: 'opencode-free', model: 'opencode/demo-free' }
   let calls = 0, fail = false
   const app = await start(t, { invoke: async () => {

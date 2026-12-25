@@ -3,6 +3,18 @@ export const scriptLines = text => String(text || '').split(/\r?\n/).map(s => s.
 export const hasEnglish = text => /[a-z]/i.test(text || '')
 export const hasChinese = text => /[\u3400-\u9fff]/.test(text || '')
 export const translationFor = (text,zh) => hasEnglish(text) && zh && zh !== text ? zh : ''
+
+// 备课提示和实际发送共用分组规则。能一次写完的绘本无需单独梳理故事。
+export function bookBatches(pages, hy4 = false) {
+  function split(size) {
+    const batches = []
+    for (let i = 0; i < pages.length; i += size) batches.push(pages.slice(i, i + size))
+    return batches
+  }
+  const groups = split(hy4 ? (pages.length <= 2 ? 2 : 1) : 4)
+  return { groups, scans: groups.length > 1 ? split(hy4 ? 3 : 7) : [] }
+}
+
 export const stageTips = [
   ['先听懂故事', '第一次读，沿着故事往下讲。孩子安静看图也可以。', 'story'],
   ['一起找细节', '再读时，留意上次没发现的表情和小动作。', 'detail'],

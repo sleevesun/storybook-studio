@@ -11,7 +11,7 @@ export function configuration(data, current = {}) {
   const model = String(data.model ?? '').trim()
   if (id === 'opencode-free') {
     if (!freeModelId(model)) throw new ServiceError('请选择列表中的免费模型。', 'account')
-    if (data.skipVerify) throw new ServiceError('免费备课需要先通过试备课。', 'tool')
+    if (data.skipVerify) throw new ServiceError('免费试用需要先通过试备课。', 'tool')
   }
   if (!modelPattern.test(model) || /^(?:auto|default|fallback|router)$/i.test(model)) {
     throw new ServiceError('请指定一个模型 ID，不能使用自动路由。')

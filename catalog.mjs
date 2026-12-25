@@ -397,16 +397,16 @@ export async function listDoubaoModels(read, checkImages) {
 
 // 不信任页面、上次试讲或书库里保存的价格。每批发送前重新核实，查不到即停。
 export async function requireFreeModel(model, signal) {
-  if (!freeModelId(model)) throw new ServiceError('免费备课仅支持列表中的免费模型。', 'account')
+  if (!freeModelId(model)) throw new ServiceError('免费试用仅支持列表中的免费模型。', 'account')
   let data
   try {
     data = await readFreeCatalog(signal)
   } catch {
     signal.throwIfAborted()
-    throw new ServiceError('免费备课暂时无法核实模型价格，已停止发送。请检查网络后重试。', 'tool')
+    throw new ServiceError('免费试用暂时无法核实模型价格，已停止发送。请检查网络后重试。', 'tool')
   }
   if (!freeVisionModels(data).models.includes(model))
-    throw new ServiceError('免费备课所选的模型已不在免费识图列表中。请重新查找并选择其他模型。', 'account')
+    throw new ServiceError('免费试用所选的模型已不在免费识图列表中。请重新查找并选择其他模型。', 'account')
 }
 
 async function freeCandidates(exe) {
@@ -426,7 +426,7 @@ async function freeCandidates(exe) {
       }))
       output = result.stdout
     } catch {
-      return fail('unavailable', '无法读取免费备课组件的模型。请稍后重新查找。')
+      return fail('unavailable', '无法读取免费试用组件的模型。请稍后重新查找。')
     } finally {
       await removeToolTemp(cwd)
     }

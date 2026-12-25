@@ -294,7 +294,7 @@ async function freePrompt(req, config, exe, home) {
     const root = isWin ? join(process.env.SystemRoot, 'Temp') : '/tmp'
     workspace = await mkdtemp(join(root, 'storybook-'))
   } catch {
-    throw new ServiceError('免费备课无法创建临时工作目录，未发送书页。请检查临时目录权限或选择其他助手。', 'tool')
+    throw new ServiceError('免费试用无法创建临时工作目录，未发送书页。请检查临时目录权限或选择其他助手。', 'tool')
   }
   try {
     const env = freeEnvironment(safeEnv, home, config.model, workspace)
@@ -308,7 +308,7 @@ async function freePrompt(req, config, exe, home) {
 // ACP 费用字段是可选的，不能代替发送前的独立价格核验。
 function freeSessionIssue(event) {
   if (event?.sessionUpdate === 'usage_update' && event.cost != null && event.cost.amount !== 0)
-    return new ServiceError('免费备课收到了异常费用信息，已停止。请重新查找并选择其他免费模型。', 'account')
+    return new ServiceError('免费试用收到了异常费用信息，已停止。请重新查找并选择其他免费模型。', 'account')
   const error = event?._meta?.['opencode/retry']?.error
   return error && (freeRateLimit(error) || serviceFailure('opencode-free', JSON.stringify(error)))
 }
@@ -423,10 +423,10 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
     // 免费组件必须明确确认本次会话的型号，不尝试自动路由或退回默认模型。
     if (free) {
       if (!sessionId || current !== model || !option?.options?.some(o => o.value === model))
-        throw new ServiceError('免费备课组件没有选中指定模型。请重新查找后再试。', 'account')
+        throw new ServiceError('免费试用组件没有选中指定模型。请重新查找后再试。', 'account')
       await requireFreeModel(model, req.signal)
       req.signal.throwIfAborted()
-      if (stopped || exited) throw new ServiceError('免费备课连接已中断，未发送书页。', 'tool')
+      if (stopped || exited) throw new ServiceError('免费试用连接已中断，未发送书页。', 'tool')
     }
     if (id === 'doubao' && automaticModel(option?.options?.find(o => o.value === model)?.name))
       throw new ServiceError('请指定一个固定的豆包模型，不能使用自动路由。', 'account')
@@ -472,7 +472,7 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
     req.signal.throwIfAborted()
     if (stopReason) throw stopReason
     if (stopped && free)
-      throw new ServiceError('免费备课组件请求了额外操作或更换模型，已停止备课。', 'tool')
+      throw new ServiceError('免费试用组件请求了额外操作或更换模型，已停止备课。', 'tool')
     if (stopped && attachments)
       throw new ServiceError('豆包工作请求了额外操作，或无法核对读取的图片。已停止备课，未授予额外权限。', 'vision')
     throw error

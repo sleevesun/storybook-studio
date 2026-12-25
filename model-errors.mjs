@@ -1,6 +1,11 @@
 import { apis, doubaoIssue, ServiceError, tools } from './catalog.mjs'
 import { runtimeById } from './runtimes.mjs'
 
+// 临时限流不改变已验证过的识图、讲稿和保存能力。
+function freeQuotaIssue(message) {
+  return Object.assign(new ServiceError(message, 'account'), { freeQuota: true })
+}
+
 // OpenCode 会把相对等待时长放在 ACP 错误数据中。只读数值，绝不展示服务原文或链接。
 export function freeRateLimit(error, now = Date.now()) {
   const data = error?.data ?? error
@@ -14,7 +19,7 @@ export function freeRateLimit(error, now = Date.now()) {
   const exhausted = data.type === 'provider.free-limit' ||
     [error.message, data.message].some(text => typeof text === 'string' && /free usage limit reached/i.test(text))
   const reason = exhausted ? '免费额度已用完' : '免费额度暂时受限'
-  const issue = new ServiceError('OpenCode ' + reason + '，建议 ' + when + ' 后再试。不会自动改用付费模型。', 'account')
+  const issue = freeQuotaIssue('OpenCode ' + reason + '，建议 ' + when + ' 后再试。不会自动改用付费模型。')
   issue.retryAt = retryAt
   return issue
 }
@@ -26,11 +31,11 @@ export function serviceFailure(id, value) {
   const account = message => new ServiceError(name + ' ' + message, 'account')
   if (id === 'opencode-free') {
     if (/provider\.free-limit|free usage limit reached/i.test(text))
-      return new ServiceError('OpenCode 免费额度已用完，请稍后再试或选择其他助手。不会自动改用付费模型。', 'account')
+      return freeQuotaIssue('OpenCode 免费额度已用完，请稍后再试或选择其他助手。不会自动改用付费模型。')
     if (/quota|usage limit|limit reached|rate[ _-]?limit|too many requests|credits? (?:exhausted|depleted)|\b(?:402|429)\b|额度|频繁|余额不足/i.test(text))
-      return new ServiceError('免费备课已暂停。免费额度已用完或请求太频繁，请稍后重试或换个免费模型。不会自动切换到付费模型。', 'account')
+      return freeQuotaIssue('OpenCode 免费额度暂时受限，请稍后再试或换个免费模型。不会自动改用付费模型。')
     if (/\b(?:401|403|404)\b|denied|forbidden|unauthori[sz]ed|authenticat|login|sign[ -]?in|not (?:available|found)|invalid model|unknown model|not (?:logged|signed) in|invalid[_ ]api[_ ]key|credentials|token.{0,24}(?:expired|invalid)|登录|授权/i.test(text))
-      return new ServiceError('免费备课暂时无法使用这个模型。请改选其他免费模型或助手。', 'account')
+      return new ServiceError('免费试用暂时无法使用这个模型。请改选其他免费模型或助手。', 'account')
   }
   if (id === 'doubao') {
     const issue = doubaoIssue(text)

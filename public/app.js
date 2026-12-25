@@ -569,6 +569,7 @@ function closeModal(force = false) {
     manageDraft = null
   }
   modalDirty = false
+  clearTimeout(prepLimitTimer)
   if (modal.contains($('#toast'))) document.body.appendChild($('#toast'))
   panel = ''
   modal.close()
@@ -576,6 +577,7 @@ function closeModal(force = false) {
   restore?.()
 }
 
+let prepLimitTimer
 function popup(type, title, body, ok, wide = false) {
   if (modal.contains($('#toast'))) document.body.appendChild($('#toast'))
   if (panel === 'practice' && type !== 'practice') endPractice()
@@ -585,6 +587,19 @@ function popup(type, title, body, ok, wide = false) {
   modal.setAttribute('aria-labelledby', 'modalTitle')
   modal.innerHTML = `<form id="dialogform"><div class="modalhd"><h2 id="modalTitle">${esc(title)}</h2>${ib('close', 'X', '关闭')}</div><div class="body">${body}<div id="discardConfirm" class="confirmBar" hidden><span>当前有未保存内容，确定要放弃吗？</span><div class="row">${btn('keepediting', '继续编辑', 'chip')}${btn('forceclose', '确认放弃', 'primary compactBtn')}</div></div></div>${ok ? '<div class="modalft">' + btn('close', '取消', 'ghost') + '<button type="submit" class="primary">' + ok + '</button></div>' : ''}</form>`
   if (!modal.open) modal.showModal()
+  clearTimeout(prepLimitTimer)
+  const limit = $('#prepLimit')
+  if (limit) {
+    const actions = modal.querySelectorAll('button[type="submit"], [data-do^="resumebook:"]')
+    for (const action of actions) action.disabled = true
+    // 仅恢复当前表单的操作，不重建表单或自动发送书页。
+    prepLimitTimer = setTimeout(() => {
+      if (!limit.isConnected) return
+      limit.remove()
+      for (const action of actions) action.disabled = false
+      refreshBadge()
+    }, provider.freeLimit.retryAt - Date.now())
+  }
 }
 
 function profile() {
@@ -738,7 +753,8 @@ function prepPlan(i) {
     'plan',
     '整本备课',
     `<input type="hidden" value="${i}" name="book">
- <div class="summary prepare">${art(b, b.cover)}<div><h2>${esc(b.name)}</h2><small>${esc(b.lang)}绘本 · ${b.pages.length} 页</small><p>给 ${esc(state.name)} · ${age()} 讲故事</p></div></div>
+ <div class="summary prepare">${art(b, b.cover)}<div><h2>${esc(b.name)}</h2><small>${esc(b.lang)}绘本 · ${b.pages.length} 页</small><p>给 ${esc(state.name)} · ${age()} 讲故事</p>${bookPrepHint(b.pages)}</div></div>
+ ${prepLimitHint()}
  ${
    resumeReady
      ? `<div class="resumeBanner"><span>已保存 ${b.prepResume.pages?.length || 0} / ${b.pages.length} 页讲稿。</span>${
@@ -791,7 +807,7 @@ function prepPlan(i) {
    )
    .join('')}</div>
  ${label('补充要求（选填）', '<textarea maxlength="400" rows="2" name="preference" placeholder="比如，重点讲角色的心情，多用重复句。">' + esc(pre.preference) + '</textarea>')}
- ${scopeHint()}<p class="sub">每批完成后自动保存进度。手动编辑与笔记会保留。</p>`,
+ ${scopeHint({ showLimit: false })}<p class="sub">每批完成后自动保存进度。手动编辑与笔记会保留。</p>`,
     canPrepare() ? (resumeReady ? '重新生成 ' : '生成 ') + b.pages.length + ' 页讲稿' : '选择备课助手',
   )
 }

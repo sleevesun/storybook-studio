@@ -1,6 +1,6 @@
 import { ServiceError } from './providers.mjs'
 import { createHash } from 'node:crypto'
-import { hasEnglish, hasChinese, hasDirections, scriptLines, stageTips } from './public/guide.mjs'
+import { hasEnglish, hasChinese, hasDirections, scriptLines, stageTips, bookBatches } from './public/guide.mjs'
 
 const str = { type: 'string' },
   num = { type: 'integer' }
@@ -416,8 +416,6 @@ export async function prepare(
   const adult = data.parentLevel ?? 0, stage = data.stage ?? 0
   validate(Number.isInteger(adult) && parentHelp[adult] && Number.isInteger(stage) && stageTips[stage])
   const hy4 = ['buddy', 'workbuddy'].includes(data.provider) && /^hy4/i.test(data.model)
-  // 超过两页时 HY4 会先通读全书，再逐页生成，已写完的每一页都可独立恢复。
-  const batchSize = hy4 ? (assist || images.length <= 2 ? 2 : 1) : 4
   const total = single || assist ? data.total : images.length
   if (assist) validate(Number.isInteger(total) && total >= images.length && total <= 64 &&
     Array.isArray(data.sources) && data.sources.length === images.length)
@@ -566,6 +564,7 @@ export async function prepare(
     '\n语言核对：script、details[].line、question、yes、no、bridge、coach.lines[].easy、coach.gesture、coach.other 全部只写英文台词。gesture 是孩子用手指时大人说的英文，other 是孩子有另一种回答时大人说的英文。两句都要有对应的中文 gestureZh、otherZh，动作说明只放 how。' : '')
   const guidePrompt = guideFor(teachLang,total)
   if (assist) {
+    const batchSize = hy4 ? 2 : 4
     const result = { pages: [] }
     // 补齐只返回附加内容。每批独立落盘后，重试只需发送仍然缺失的页。
     for (let i=0; i<pages.length;) {
@@ -605,8 +604,7 @@ export async function prepare(
     )
   }
 
-  const groups = []
-  for (let i = 0; i < pages.length; i += batchSize) groups.push(pages.slice(i, i + batchSize))
+  const { groups, scans } = bookBatches(pages, hy4)
 
   // 支持断点续传：传入已完成的 facts / outline / completedPages
   const resume = data.resume && typeof data.resume === 'object' ? data.resume : null
@@ -636,9 +634,6 @@ export async function prepare(
     } catch { /* 缺少家长导读时从首批恢复。 */ }
   }
 
-  const scans = []
-  const scanSize = hy4 ? 3 : 7
-  if (groups.length > 1) for (let i=0;i<pages.length;i+=scanSize) scans.push(pages.slice(i,i+scanSize))
   const totalSteps = scans.length + groups.length
   let completedSteps = 0
 

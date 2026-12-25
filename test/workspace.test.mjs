@@ -15,7 +15,7 @@ const jpeg = await readFile(new URL('../public/images/bear1.jpg', import.meta.ur
 // 给同一张 JPEG 添加注释段，模拟浏览器重复导出时二进制不同，画面相同。
 const reencoded = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 254, 0, 3, 65]), jpeg.subarray(2)])
 
-async function workspace(t, { android } = {}) {
+async function workspace(t, { android, pageCount = 4 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'studio-ui-'))
   const calls = []
   const faults = {}
@@ -25,6 +25,8 @@ async function workspace(t, { android } = {}) {
     android,
     initial: { provider: 'buddy', model: 'hy4std', verified: true },
     runtimeStamp: async () => 'workspace-test',
+    checkTool: async () => {},
+    checkAccount: async () => {},
     findExecutable: async () => null,
     verify: async () => {},
     invoke: async ({ prompt, schema }, model) => {
@@ -33,6 +35,7 @@ async function workspace(t, { android } = {}) {
       calls.push([model.model, scan ? 'scan' : scripts ? 'assist' : 'write', ...numbers])
       if (faults.wait) { faults.started(); await faults.wait }
       if (faults.serviceError) throw faults.serviceError
+      if (faults.limitAt === numbers[0] && !scan) throw faults.limit
       if (scan) return { pages: numbers.map(number => ({ number, original: '', observation: '小熊' })) }
       if (faults.failLast && numbers[0] === 3) throw new ServiceError('模拟中断')
       return {
@@ -57,7 +60,7 @@ async function workspace(t, { android } = {}) {
   const base = 'http://127.0.0.1:' + server.address().port
   for (const id of ['local-101', 'local-202']) {
     const pages = []
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < pageCount; i++) {
       pages.push({ stored: await server.shelf.savePageImage(id, 'image/jpeg', jpeg), title: '画面 ' + i,
         script: 'Old line ' + i + '.', generated: true, original: 'original ' + i, details: [], vocab: [] })
     }
@@ -317,6 +320,49 @@ test('后台单页生成时切换绘本，预览与应用只命中原目标页',
 
 const whole = 'prepareBook(book,{level:"auto",style:"story"})'
 const resume = 'prepareBook(book,book.prepResume.plan,false,true)'
+test('免费试用中途限流时保留试讲和已存批次，等待结束后只生成剩余书页', async t => {
+  const { freeRateLimit } = await import('../model-errors.mjs')
+  const { client, calls, faults, shelf, fetchLocal } = await workspace(t, { pageCount: 6 })
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const model = 'opencode/demo-free'
+  const response = await fetchLocal('/api/provider', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'opencode-free', model, test: true }) })
+  const trial = await response.json()
+  assert.equal(trial.ready, true, trial.error)
+  faults.limitAt = 5
+  faults.limit = freeRateLimit({ status: 429, type: 'provider.free-limit', retryAfterMs: 60000 }, now)
+  const first = await client()
+  await first.click('plan:2')
+  assert.match(first.elements['#modal'].innerHTML, /全书分 3 批.*免费额度/)
+  await first.run(whole)
+  const partial = await shelf.getBook('local-101')
+  assert.equal(partial.prepResume.pages.length, 4)
+  assert.equal(partial.prepResume.facts.length, 6)
+  assert.match(first.elements['#modal'].innerHTML, /免费额度已用完.*已保存 4 页讲稿.*按上次讲法继续/s)
+  assert.doesNotMatch(first.elements['#modal'].innerHTML, /重新从头生成|再试一次|从断点继续/)
+  const status = await (await fetchLocal('/api/status')).json()
+  assert.equal(status.ready, false)
+  assert.equal(status.checkedAt, trial.checkedAt)
+  assert.equal(status.freeLimit.retryAt, now + 60000)
+  calls.length = 0
+  const next = await client()
+  await next.click('plan:2')
+  assert.match(next.elements['#modal'].innerHTML, /免费额度已用完/)
+  await next.run(resume)
+  assert.deepEqual(calls, [])
+  faults.limitAt = null
+  now += 60001
+  const restored = await (await fetchLocal('/api/status')).json()
+  assert.equal(restored.ready, true)
+  assert.equal(restored.checkedAt, trial.checkedAt)
+  assert.equal(restored.freeLimit, undefined)
+  assert.deepEqual(calls, [])
+  await next.run(resume)
+  assert.deepEqual(calls, [[model, 'write', 5, 6]])
+  assert.equal((await shelf.getBook('local-101')).prepResume, undefined)
+})
+
 test('正式备课遇到豆包额度用完时保留讲稿，展示恢复时间和切换助手入口', async t => {
   const { client, faults, calls, shelf, fetchLocal } = await workspace(t)
   const response = await fetchLocal('/api/provider', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -564,7 +610,7 @@ test('流式试备课可逐字节解析中文、无换行结尾和失败消息�
     { message: '没有登录', stage: 'account' })
   await assert.rejects(read(response('{"progress":"开始"}\n'), () => {}), /连接中断/)
   await assert.rejects(read(Response.json({ error: '操作未确认' }, { status: 400 }), () => {}), /操作未确认/)
-  const paused = { error: '免费备课已暂停。', stage: 'account', retryAt: Date.now() + 60000 }
+  const paused = { error: '免费试用已暂停。', stage: 'account', retryAt: Date.now() + 60000 }
   for (const res of [response(JSON.stringify(paused)), Response.json(paused, { status: 400 })])
     await assert.rejects(read(res, () => {}), { message: paused.error, stage: paused.stage, retryAt: paused.retryAt })
 })
@@ -597,21 +643,33 @@ test('家长选择助手时保留已选服务，内置入口不重复，登录�
   assert.match(run("assistantProblem('lesson','无法保存或读回')"),/书库/)
 })
 
-test('新家庭优先看到免费备课并能在下载前选择模型，已有助手保持选中，失效型号不从记录补回', async t => {
+test('优先展示已有助手，免费试用可在下载前选模型，失效型号不从记录补回', async t => {
   const { client } = await workspace(t)
   const { run } = await client()
   const free = { id: 'opencode-free', availability: 'missing', downloadSize: 131326699 }
   const registry = { local: [{ id: 'codex', availability: 'cli' }, free, { id: 'doubao', availability: 'cli' }], api: [] }
   const choices = run('assistantChoices'), picker = run('assistantModelChoices'), guide = run('assistantGuide')
   const current = { provider: 'doubao', model: 'old', ready: true }
-  assert.equal(choices(registry, {})[0].id, free.id)
+  assert.equal(choices(registry, {})[0].id, 'codex')
+  const agy = { id: 'agy', availability: 'cli' }
+  registry.local.push(agy)
+  assert.equal(choices(registry, {})[0].id, 'agy')
+  const fresh = { local: [free, { id: 'agy', availability: 'missing', downloadSize: 66000000 }], api: [] }
+  assert.equal(choices(fresh, {})[0].id, 'agy')
+  fresh.local.push({ id: 'codex', availability: 'cli' })
+  assert.equal(choices(fresh, {})[0].id, 'codex')
+  assert.equal(choices(registry, { provider: free.id, model: 'opencode/demo-free' })[0].id, free.id)
+  assert.equal(choices({ local: [free], api: [] }, {})[0].id, free.id)
+  assert.equal(choices({ local: [free, agy, { id: 'buddy', availability: 'cli', checked: [{ model: 'hy4std' }] }], api: [] }, {})[0].id, 'buddy')
   assert.equal(choices(registry, current)[0].id, 'doubao')
   assert.equal(choices({ local: [{ ...free, downloadSize: undefined }], api: [] }, {}).length, 0)
   const html = run('assistantList')(choices(registry, {}), free, {}, new Map(), false)
-  assert.match(html, /免费备课/)
+  assert.match(html, /免费试用/)
+  assert.ok(html.indexOf('Antigravity') < html.indexOf('免费试用'))
   assert.match(html, /免登录/)
   assert.match(html, /额度有限/)
-  assert.doesNotMatch(html, /CLI|终端|充值|密钥|推荐/)
+  assert.doesNotMatch(html, /CLI|终端|充值|密钥/)
+  assert.match(run('assistantList')(choices(registry, current), free, current, new Map(), false), /data-assistant="doubao".*免费试用/)
   const list = { detected: true, status: 'ready', models: ['opencode/first-free', 'opencode/other-vl-free'] }
   assert.equal(picker(free, list, current).value, list.models[0])
   assert.equal(picker(free, list, current, list.models[1]).value, list.models[1])
@@ -621,10 +679,10 @@ test('新家庭优先看到免费备课并能在下载前选择模型，已有�
   assert.equal(picker(stale, unavailable, { provider: free.id, model: 'opencode/paid' }).value, '')
   assert.match(guide(stale, unavailable, current, '').text, /免费模型/)
   assert.doesNotMatch(guide(free, { status: 'network_error' }, current, '').text, /安装|登录|高级设置/)
-  const text = '免费备课已暂停。免费额度已用完或请求太频繁，请稍后重试或换个免费模型。不会自动切换到付费模型。'
+  const text = 'OpenCode 免费额度暂时受限，请稍后再试或换个免费模型。不会自动改用付费模型。'
   assert.equal(run('assistantProblem')('account', text), text)
   assert.equal(run('freeQuota')(text), true)
-  const limit = { message: '免费备课已暂停。免费额度暂时受限，建议 12 月 24 日 12:13 后再试。', retryAt: Date.now() + 60000 }
+  const limit = { message: 'OpenCode 免费额度暂时受限，建议 12 月 24 日 12:13 后再试。', retryAt: Date.now() + 60000 }
   const waiting = { ...list, limits: { [list.models[0]]: limit } }
   const installed = { ...free, availability: 'cli', downloadSize: undefined }
   assert.equal(guide(installed, waiting, current, list.models[0]).text, limit.message)
@@ -649,6 +707,9 @@ test('新家庭优先看到免费备课并能在下载前选择模型，已有�
   assert.match(run("provider = {isLocal:true,provider:'opencode-free',model:'opencode/demo-free',ready:true,visionReady:true};scopeHint()"),
     /OpenCode 免费模型在线.*可能保留输入/)
   assert.match(run("provider.dataNotice='该模型会保留数据 30 天。';scopeHint()"), /在线.*保留数据 30 天.*私人信息/)
+  assert.match(run('bookPrepHint(Array(24))'), /全书分 10 批.*免费额度/)
+  assert.doesNotMatch(run('bookPrepHint(Array(4))'), /分 1 批|中途/)
+  assert.doesNotMatch(run("provider.provider='agy';bookPrepHint(Array(24))"), /免费额度|分 10 批/)
 })
 
 test('豆包工作本地检查失败时保留手动扫码入口，不能误报断网、已登录或替家长发起授权', async t => {
@@ -1156,7 +1217,7 @@ test('常用助手缺失时提供安装，区分独立授权、内置组件、�
     id, availability: 'missing', downloadSize: id === 'workbuddy' ? undefined : 66000000,
   }))
   const ids = current => Array.from(choices({ local, api: [] }, current), x => x.id)
-  assert.deepEqual(ids({}).slice(0, 4), ['codex', 'agy', 'workbuddy', 'doubao'])
+  assert.deepEqual(ids({}).slice(0, 4), ['agy', 'codex', 'workbuddy', 'doubao'])
   local[0].availability = 'cli'
   assert.equal(ids({})[0], 'claude')
   assert.equal(ids({ provider: 'claude', model: 'existing' })[0], 'claude')
@@ -1186,6 +1247,7 @@ test('常用助手缺失时提供安装，区分独立授权、内置组件、�
   const buddy = { id: 'buddy', availability: 'cli' }
   const failure = { status: 'login_required' }
   assert.equal(guide(work, failure, {}, '', buddy).action, 'chooseBuddy')
+  assert.match(guide(work, failure, {}, '', buddy).text, /内置组件未获授权.*独立的 CodeBuddy.*已登录可直接试备课/)
   const available = guide(work, failure, {}, '', { ...buddy, checked: [{ model: 'passed' }] })
   assert.match(available.text, /CodeBuddy.*已通过试备课/)
   assert.doesNotMatch(available.text, /微信|登录/)

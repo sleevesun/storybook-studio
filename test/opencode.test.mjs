@@ -22,7 +22,7 @@ const offer = {
   cost: { text: { input: { price: 0, cache: { read: 0 } }, output: { price: 0 } } },
 }
 
-test('免费备课在四种桌面平台提供可校验的独立组件，没有登录入口', async () => {
+test('免费试用在四种桌面平台提供可校验的独立组件，没有登录入口', async () => {
   assert.equal(canSetup(free, 'install'), true)
   assert.equal(canSetup(free, 'login'), false)
   assert.equal(canSetup('opencode', 'install'), false)
@@ -39,7 +39,7 @@ test('免费备课在四种桌面平台提供可校验的独立组件，没有�
   }
   assert.equal(packagePaths(free, 'linux', 'x64', '/home').managed, undefined)
   const entry = (await catalog()).local.find(x => x.id === free)
-  assert.equal(entry.name, '免费备课')
+  assert.equal(entry.name, '免费试用')
   assert.equal(entry.loginSupported, false)
 })
 
@@ -347,4 +347,9 @@ test('免费模型等待期间跨窗口拦住重试，保留原助手和其他�
   assert.deepEqual(await post('prepare', book), limited)
   assert.deepEqual(await trial(model), limited)
   assert.deepEqual(calls, [model, other, model, model])
+  now += 60001
+  blocked = false
+  assert.equal((await get('status')).ready, true)
+  assert.equal((await post('prepare', book)).result?.pages.length, 2)
+  assert.deepEqual(calls, [model, other, model, model, model])
 })

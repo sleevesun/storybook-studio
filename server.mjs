@@ -274,7 +274,9 @@ export function studio({
       status.visionReady = false
       status.verification = 'expired'
     }
-    return { ...status, ready: !!check, checkedAt: check?.checkedAt || null, lanEnabled: !!lanServer }
+    const limit = current.provider === 'opencode-free' && freeLimit(current.model)
+    if (limit) status.freeLimit = { retryAt: limit.retryAt, message: limit.message }
+    return { ...status, ready: !!check && !limit, checkedAt: check?.checkedAt || null, lanEnabled: !!lanServer }
   }
 
   // 同时打开两个窗口或快速切换卡片时，共用正在进行的查询。查询完成不缓存登录状态。
@@ -375,7 +377,7 @@ export function studio({
       }
       signal.throwIfAborted()
     } catch (e) {
-      if (!signal.aborted) await invalidate(candidate, e.stage === 'lesson' && candidate.provider !== 'opencode-free')
+      if (!signal.aborted && !e.freeQuota) await invalidate(candidate, e.stage === 'lesson' && candidate.provider !== 'opencode-free')
       throw e
     }
     await rememberChoice(candidate, 'verified', check)
@@ -857,7 +859,7 @@ export function studio({
         checkFreeLimit(config)
         const record = recordedCheck(config)
         if (config.provider === 'opencode-free' && (!record || !config.verified))
-          return send(409, { error: '免费备课需要先通过试备课，请重新选择模型。', stage: 'tool' })
+          return send(409, { error: '免费试用需要先通过试备课，请重新选择模型。', stage: 'tool' })
         if (record && record.stamp !== await runtimeStamp(config))
           return send(409, { error: expiredCheck, stage: 'tool' })
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
@@ -886,7 +888,7 @@ export function studio({
             },
           },
         ).catch(async error => {
-          if (!ctrl.signal.aborted && modelCalled && selected.verified && error instanceof ServiceError) {
+          if (!ctrl.signal.aborted && modelCalled && selected.verified && error instanceof ServiceError && !error.freeQuota) {
             const permissionLost = ['tool', 'account', 'vision'].includes(error.stage)
             if (permissionLost || data.mode === 'book') await invalidate(selected, !permissionLost && selected.provider !== 'opencode-free')
           }

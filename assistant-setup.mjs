@@ -124,7 +124,7 @@ export async function loginInBrowser(id, exe, signal) {
   }
 }
 
-const names = { codex: 'Codex', agy: 'Antigravity', buddy: 'CodeBuddy', doubao: '豆包工作', 'opencode-free': '免费备课组件' }
+const names = { codex: 'Codex', agy: 'Antigravity', buddy: 'CodeBuddy', doubao: '豆包工作', 'opencode-free': '免费试用组件' }
 export const canSetup = (provider, action) => typeof provider === 'string' && Object.hasOwn(names, provider) &&
   (action === 'install' || (action === 'login' && provider !== 'opencode-free'))
 
@@ -144,11 +144,11 @@ export async function setupAssistant(provider, action, cancel, report) {
     } catch (e) {
       if (provider === 'opencode-free') {
         if (['checksum', 'size', 'archive', 'entry'].includes(e.message))
-          throw new ServiceError('免费备课组件校验未通过，已停止安装。请重新下载。')
-        if (e.code === 'ENOSPC') throw new ServiceError('磁盘空间不足，请腾出空间后再下载免费备课组件。')
+          throw new ServiceError('免费试用组件校验未通过，已停止安装。请重新下载。')
+        if (e.code === 'ENOSPC') throw new ServiceError('磁盘空间不足，请腾出空间后再下载免费试用组件。')
         if (['EBUSY', 'EPERM', 'EACCES'].includes(e.code))
-          throw new ServiceError('暂时无法写入免费备课组件，请稍后重试或检查文件夹权限。')
-        throw new ServiceError('免费备课组件下载或安装未完成。请检查网络和剩余空间，再点下载。')
+          throw new ServiceError('暂时无法写入免费试用组件，请稍后重试或检查文件夹权限。')
+        throw new ServiceError('免费试用组件下载或安装未完成。请检查网络和剩余空间，再点下载。')
       }
       if (['checksum', 'size', 'archive', 'entry', 'manifest'].includes(e.message))
         throw new ServiceError(name + ' 安装包校验未通过，已停止安装。请重试或查看官方安装指南。')
