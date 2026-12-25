@@ -156,6 +156,23 @@ test('安卓 USB 仅转发已开启的陪读端口，打开地址不带配对码
   assert.deepEqual(calls.at(-1), ['reverse', '--remove', socket])
 })
 
+test('安卓浏览器启动失败时识别锁屏，收回转发并保留其他连接错误', async () => {
+  let locked = true, mapped = false
+  async function adb(...args) {
+    if (args[1] === 'get-serialno') return 'test-phone'
+    if (args[3] === '--no-rebind') mapped = true
+    if (args[3] === '--remove') mapped = false
+    if (args[3] === 'am') throw Error('USB 连接失败')
+    if (args[3]?.startsWith('dumpsys')) return '  showingAndNotOccluded=' + locked
+    return ''
+  }
+  await assert.rejects(openAndroidSession(47000, { adb }), /解锁.*再试/)
+  assert.equal(mapped, false)
+  locked = false
+  await assert.rejects(openAndroidSession(47000, { adb }), /USB 连接失败/)
+  assert.equal(mapped, false)
+})
+
 test('USB 短暂断开只恢复原手机的陪读转发，不重复打开浏览器，关闭陪读后停止恢复', async t => {
   const { server, port } = await setup(t)
   const lan = await server.startLan()

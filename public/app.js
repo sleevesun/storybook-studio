@@ -2006,9 +2006,14 @@ async function prepareForClose() {
   }
   // Mac 关闭主窗口会结束本机服务。Windows 只关闭浏览器时仍可继续陪读。
   const warning = closeWarning()
-  if (!provider.isLocal || !provider.lanEnabled) return warning
-  return [warning, '手机陪读已开启。退出会断开手机和平板的连接。如需继续陪读，请返回工作台并最小化窗口。']
-    .filter(Boolean).join('\n')
+  if (!provider.isLocal) return warning
+  // USB 独立于局域网，其他窗口也能改变连接。退出前向本机确认一次。
+  const links = await fetch('/api/lan', { signal: AbortSignal.timeout(1500) })
+    .then(r => r.ok ? r.json() : null).catch(() => null)
+  if (links && !links.enabled && !links.android?.enabled) return warning
+  const message = links ? '手机陪读已开启。退出会断开手机和平板的连接。如需继续陪读，请返回工作台并最小化窗口。'
+    : '暂时无法确认手机陪读状态。退出可能会断开手机和平板的连接。'
+  return [warning, message].filter(Boolean).join('\n')
 }
 
 window.addEventListener('focus', refreshCompanion)

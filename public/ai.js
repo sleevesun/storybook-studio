@@ -1613,7 +1613,6 @@ async function settings(initialTab = 'model') {
         }) : await fetch('/api/lan?index=' + (next ?? index))
         if (!r.ok) throw Error()
         const info = await r.json()
-        provider.lanEnabled = info.enabled
         if (!body.isConnected) return
         showLan(info)
         if (info.android && !androidToggle.disabled) showAndroid(info.android)

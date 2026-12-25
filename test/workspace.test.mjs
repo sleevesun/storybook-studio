@@ -15,13 +15,14 @@ const jpeg = await readFile(new URL('../public/images/bear1.jpg', import.meta.ur
 // 给同一张 JPEG 添加注释段，模拟浏览器重复导出时二进制不同，画面相同。
 const reencoded = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 254, 0, 3, 65]), jpeg.subarray(2)])
 
-async function workspace(t) {
+async function workspace(t, { android } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'studio-ui-'))
   const calls = []
   const faults = {}
   const server = studio({
     configDir: join(dir, 'settings'),
     lanPort: 0,
+    android,
     initial: { provider: 'buddy', model: 'hy4std', verified: true },
     runtimeStamp: async () => 'workspace-test',
     findExecutable: async () => null,
@@ -64,6 +65,7 @@ async function workspace(t) {
   }
   await server.shelf.writeState({ name: '测试', age: 7, level: 2, layout: 'C', pos: {}, currentBook: 'local-101' })
   const fetchLocal = (path, opts = {}) => {
+    if (path === '/api/lan' && faults.dropLinks) return Promise.reject(new TypeError('offline'))
     if ((faults.reject === opts.method && opts.method) ||
         (faults.rejectFinal && opts.method === 'PUT' && JSON.parse(opts.body).generated)) {
       return Promise.resolve(Response.json({ error: '模拟磁盘写入失败' }, { status: 400 }))
@@ -104,7 +106,7 @@ async function workspace(t) {
     }
     const ctx = vm.createContext({
       document, window: { scrollTo() {}, addEventListener() {}, speechSynthesis }, speechSynthesis,
-      URLSearchParams, URL, Blob, AbortController, structuredClone,
+      URLSearchParams, URL, Blob, AbortController, AbortSignal, structuredClone,
       setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, setInterval() {}, location: { search, href: origin + '/' + search },
       console, fetch: request, TextDecoder, localStorage: { getItem: () => null, setItem() {} },
       FormData: class { constructor(entries) { return entries } },
@@ -472,6 +474,33 @@ test('Mac 退出应用会提醒陪读中断，普通浏览器关闭页面不提�
   assert.match(await run('testController = new AbortController(); prepareForClose()'), /设置备课助手.*\n手机陪读/)
   await toggle(false)
   await run('testController = null; refreshProvider()')
+  assert.equal(await run('prepareForClose()'), '')
+})
+
+test('Mac 退出前按最新的 USB 和局域网状态判断，断开最后一条连接才取消提醒', async t => {
+  const { client, fetchLocal, faults } = await workspace(t, {
+    android: async () => {
+      const { promise: done, resolve } = Promise.withResolvers()
+      return { done, close: async () => resolve() }
+    },
+  })
+  const { run } = await client()
+  async function toggle(channel, enabled) {
+    const response = await fetchLocal('/api/' + channel, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })
+    assert.equal(response.status, 200)
+  }
+  await toggle('android', true)
+  assert.equal(run('closeWarning()'), '')
+  assert.match(await run('prepareForClose()'), /手机陪读.*最小化/)
+  faults.dropLinks = true
+  assert.match(await run('prepareForClose()'), /无法确认手机陪读状态/)
+  faults.dropLinks = false
+  await toggle('lan', true)
+  await run('refreshProvider()')
+  await toggle('android', false)
+  assert.match(await run('prepareForClose()'), /手机陪读.*最小化/)
+  await toggle('lan', false)
   assert.equal(await run('prepareForClose()'), '')
 })
 

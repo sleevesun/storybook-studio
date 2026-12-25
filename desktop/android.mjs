@@ -75,7 +75,12 @@ async function openPage(target, adb) {
   try {
     const chrome = await adb('shell', 'pm', 'list', 'packages', '-e', 'com.android.chrome')
     const result = await adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', url,
-      ...(/^package:com\.android\.chrome$/m.test(chrome) ? ['com.android.chrome'] : []))
+      ...(/^package:com\.android\.chrome$/m.test(chrome) ? ['com.android.chrome'] : [])).catch(async error => {
+      // 锁屏时浏览器可能启动超时。只在启动失败后核实，不影响正常连接和断线恢复。
+      const lock = await adb('shell', 'dumpsys window policy | grep -F showingAndNotOccluded=').catch(() => '')
+      if (lock.trim() === 'showingAndNotOccluded=true') throw Error('手机已锁屏，请解锁后再试。')
+      throw error
+    })
     if (!/^Status: ok\s*$/m.test(result)) throw Error('请解锁手机，并确认有可用的浏览器。')
   } catch (error) {
     if (!existing) await adb('reverse', '--remove', socket).catch(() => {})
