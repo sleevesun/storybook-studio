@@ -2,7 +2,7 @@
 
 绘本搭子是一套本地优先的绘本备课与亲子陪读工作台。导入图片或 PDF 后，选择熟悉的备课助手，按孩子的听说能力准备讲稿，按家长的英语水平提供中文讲法。每本最多 64 页。安卓手机、iPhone 和平板可扫码连接电脑陪读，安卓手机也能用 USB 数据线连接。
 
-[官网下载](https://huiben.chordsun.com/) · [GitHub 备用下载与版本说明](https://github.com/sleevesun/storybook-studio/releases/latest)
+[官网下载](https://huiben.chordsun.com/) · [命令行安装](https://huiben.chordsun.com/#cli) · [GitHub 备用下载与版本说明](https://github.com/sleevesun/storybook-studio/releases/latest)
 
 ## 打开绘本搭子
 
@@ -13,6 +13,25 @@
 - **安卓手机、iPhone、iPad 和安卓平板**　在电脑打开绘本搭子，点击顶栏二维码图标，开启陪读。同一 Wi-Fi 下用手机或平板扫码即可。无需在手机上安装应用或登录备课助手。
 
 陪读期间请让电脑保持唤醒。Windows 免安装版关闭工作台窗口后，手机仍可继续陪读。双击任务栏通知区域的绘本搭子图标可重新打开，右键选「退出绘本搭子」并确认才会停止服务。Mac 上请最小化或隐藏工作台。开启手机陪读后，关闭 Mac 主窗口会先提示连接将中断，可选择「返回工作台」。退出前请确认备课已完成、笔记已保存。重新启动后，手机需重新配对。
+
+### 命令行安装
+
+已安装 [Node.js 22 或更新版本](https://nodejs.org/zh-cn/download) 的电脑，可以从官网直接运行绘本搭子。
+
+```sh
+npx -y --registry=https://huiben.chordsun.com huibendazi@latest
+```
+
+想长期使用，运行下面第一行安装或更新。以后只需运行第二行。
+
+```sh
+npm install -g --registry=https://huiben.chordsun.com huibendazi@latest
+huibendazi
+```
+
+启动后会自动打开浏览器。请保留终端，按 `Ctrl+C` 结束。再次运行会打开同一端口上的工作台。`huibendazi --help` 可查看端口和陪读选项，`npm uninstall -g huibendazi` 可卸载命令行版。
+
+命令行版由官网提供，未发布到 npmjs.com。请保留完整的 `--registry` 参数，它只对本次命令生效。Windows PowerShell 用户可直接复制[官网命令](https://huiben.chordsun.com/#cli)，或把命令开头的 `npx`、`npm` 和 `huibendazi` 分别换成 `npx.cmd`、`npm.cmd` 和 `huibendazi.cmd`。
 
 ## 第一次用
 
@@ -76,7 +95,7 @@ gh release download "$tag" --dir "dist/$tag" --pattern 'Storybook-Studio-*.zip' 
 node website/build.mjs "dist/$tag"
 ```
 
-只发布构建命令输出的目录。保留其中的 `releases/<版本号>/` 路径，先验证新文件，再切换首页。网站只展示软件、提供下载和安装指引，不运行书库或备课服务。
+构建还会用 npm 按运行文件清单打出命令行版，生成只读索引 `/huibendazi` 和 `/releases/cli/` 下的压缩包与校验文件。只发布构建命令输出的目录。先上传并核对新版安装包，保留旧版文件，再一起切换首页和索引。网站只提供介绍、下载和安装指引，书库和备课服务在用户电脑上运行。
 
 ### macOS / Linux 命令行开发模式
 ```bash

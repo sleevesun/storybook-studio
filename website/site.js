@@ -36,13 +36,13 @@ async function suggestVersion() {
 suggestVersion().catch(() => {})
 
 function chooseSystem(os) {
+  select('#pair-tip').hidden = os === 'cli'
   for (const button of document.querySelectorAll('[data-choose]')) {
     const active = button.dataset.choose === os
     button.setAttribute('aria-pressed', String(active))
     select('#' + button.dataset.choose + '-guide').hidden = !active
   }
 }
-chooseSystem(windows ? 'win' : 'mac')
 for (const button of document.querySelectorAll('[data-choose]')) {
   button.addEventListener('click', () => chooseSystem(button.dataset.choose))
 }
@@ -53,8 +53,45 @@ function show(dialog) {
   dialog.scrollTop = 0
 }
 
+if (windows) {
+  // PowerShell 也能直接执行 .cmd，无需调整脚本执行策略。
+  for (const code of document.querySelectorAll('#cli-guide code')) {
+    code.firstChild.data = code.firstChild.data.replace(/^\S+/, '$&.cmd')
+  }
+}
+for (const button of document.querySelectorAll('.command button')) {
+  const code = button.previousElementSibling
+  const feedback = button.querySelector('[role=status]')
+  let reset
+  button.addEventListener('click', async () => {
+    clearTimeout(reset)
+    try {
+      await navigator.clipboard.writeText(code.textContent)
+      feedback.textContent = '已复制'
+    } catch {
+      window.getSelection().selectAllChildren(code)
+      feedback.textContent = '请手动复制'
+    }
+    reset = setTimeout(() => (feedback.textContent = '复制'), 2500)
+  })
+}
+
+const install = select('#install')
+function showCli() {
+  if (location.hash === '#cli') {
+    chooseSystem('cli')
+    show(install)
+  } else if (install.open) install.close()
+}
+window.addEventListener('hashchange', showCli)
+install.addEventListener('close', () => {
+  if (location.hash === '#cli') history.replaceState(null, '', location.pathname + location.search)
+})
+showCli()
+
 for (const button of document.querySelectorAll('[data-pane]')) {
   button.addEventListener('click', () => {
+    if (button.dataset.pane === 'install') chooseSystem(windows ? 'win' : 'mac')
     if (button.dataset.pane === 'packages') {
       const backup = button.hasAttribute('data-github')
       select('#package-title').textContent = backup ? '从 GitHub 下载' : '选择安装包'

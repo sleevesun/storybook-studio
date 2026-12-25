@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { readFile, writeFile, mkdir, copyFile, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildCli } from './cli.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const root = resolve(here, '..')
-const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+const { version, engines } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('请使用正式版版本号。')
 const tag = 'v' + version
 const source = resolve(process.argv[2] || join(root, 'dist', tag))
@@ -38,6 +39,7 @@ for (const [key, platform] of Object.entries(packages)) {
   values[key + 'Size'] = (bytes.length / 1e6).toFixed(1) + ' MB'
 }
 await writeFile(join(destination, 'SHA256SUMS.txt'), verified.join('\n') + '\n')
+Object.assign(values, await buildCli(output, { version, engines }))
 await mkdir(join(output, 'assets'))
 for (const name of [
   'site.css',

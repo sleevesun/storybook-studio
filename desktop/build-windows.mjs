@@ -80,7 +80,7 @@ try {
   for (const file of ['node.exe', 'LICENSE']) await rename(join(stage, runtime, file), join(resources, 'runtime', file))
   await checkRuntime(join(resources, 'runtime', 'node.exe'))
   const files = await readFile(join(project, 'desktop', 'resources.txt'), 'utf8')
-  for (const file of ['desktop/windows.mjs', ...files.trim().split(/\r?\n/)]) {
+  for (const file of ['desktop/windows.mjs', 'desktop/launch.mjs', ...files.trim().split(/\r?\n/)]) {
     const target = join(resources, file)
     await mkdir(dirname(target), { recursive: true })
     await copyFile(join(project, file), target)

@@ -40,6 +40,10 @@
         />
       </symbol>
       <symbol id="out" viewBox="0 0 24 24"><path d="m5 19 14-14M6 5h13v13" /></symbol>
+      <symbol id="terminal" viewBox="0 0 24 24">
+        <rect x="2" y="4" width="20" height="16" rx="3" />
+        <path d="m6 9 3 3-3 3m6 0h5" />
+      </symbol>
       <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19" /></symbol>
       <symbol id="zoom" viewBox="0 0 24 24">
         <circle cx="10" cy="10" r="7" />
@@ -67,8 +71,12 @@
     <header class="wrap">
       <div class="brand"><img width="42" height="39" src="assets/logo.svg" alt="" /><span>绘本搭子</span></div>
       <nav aria-label="软件信息">
-        <button data-pane="install">安装说明</button><button data-pane="faq">常见问题</button
-        ><a class="source" href="https://github.com/sleevesun/storybook-studio" target="_blank" rel="noopener"
+        <button data-pane="install">安装说明</button>
+        <button data-pane="faq">常见问题</button>
+        <a class="cli-link" href="#cli" aria-haspopup="dialog">
+          <svg class="ic" aria-hidden="true"><use href="#terminal" /></svg>命令行安装
+        </a>
+        <a class="source" href="https://github.com/sleevesun/storybook-studio" target="_blank" rel="noopener"
           >GitHub <svg class="ic" aria-hidden="true"><use href="#out" /></svg
         ></a>
       </nav>
@@ -251,11 +259,14 @@
         </button>
         <h2 id="ititle">安装绘本搭子</h2>
         <p class="version">电脑版 · {{tag}}</p>
-        <div class="os-choice" role="group" aria-label="选择电脑系统">
+        <div class="os-choice" role="group" aria-label="选择安装方式">
           <button data-choose="mac" aria-pressed="true">
             <svg class="ic" aria-hidden="true"><use href="#mac" /></svg> Mac</button
           ><button data-choose="win" aria-pressed="false">
             <svg class="ic" aria-hidden="true"><use href="#win" /></svg> Windows
+          </button>
+          <button data-choose="cli" aria-pressed="false">
+            <svg class="ic" aria-hidden="true"><use href="#terminal" /></svg> 命令行
           </button>
         </div>
         <section id="mac-guide">
@@ -288,7 +299,34 @@
           </p>
           <div class="alternate"></div>
         </section>
-        <p class="support">电脑开启陪读后，手机或平板连接同一 Wi-Fi，扫码即可。</p>
+        <section id="cli-guide" hidden>
+          <p>
+            安装
+            <a class="textlink" href="https://nodejs.org/zh-cn/download" target="_blank" rel="noopener"
+              >Node.js 22 或更高版本 <svg class="ic" aria-hidden="true"><use href="#out" /></svg></a
+            > 后，在电脑终端任选一种方式。
+          </p>
+          <div class="command">
+            <h3>直接运行</h3>
+            <code>npx -y <span>--registry=<wbr />{{registry}}</span> {{command}}@latest</code>
+            <button aria-label="复制直接运行命令">
+              <svg class="ic" aria-hidden="true"><use href="#copy" /></svg><span role="status">复制</span>
+            </button>
+          </div>
+          <div class="command">
+            <h3>安装到电脑</h3>
+            <code>npm install -g <span>--registry=<wbr />{{registry}}</span> {{command}}@latest</code>
+            <button aria-label="复制安装命令">
+              <svg class="ic" aria-hidden="true"><use href="#copy" /></svg><span role="status">复制</span>
+            </button>
+          </div>
+          <p>安装后，每次输入 <code class="launch">{{command}}</code> 即可启动。</p>
+          <p class="support">
+            启动后会自动打开浏览器。请保留终端，按 Ctrl+C 停止。
+            <a class="textlink" href="{{cliChecksum}}" target="_blank" rel="noopener">文件校验值</a>
+          </p>
+        </section>
+        <p class="support" id="pair-tip">电脑开启陪读后，手机或平板连接同一 Wi-Fi，扫码即可。</p>
       </div>
     </dialog>
     <dialog id="faq" aria-labelledby="ftitle">
