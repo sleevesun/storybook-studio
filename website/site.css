@@ -569,10 +569,12 @@ dialog .support {
   border: 1px solid var(--line);
 }
 #shot img {
+  width: min(94vw, calc(90svh * 1807 / 1183), 1807px);
   max-height: 90svh;
-  width: auto;
-  max-width: 94vw;
   object-fit: contain;
+}
+#shot img[width='507'] {
+  width: min(94vw, calc(90svh * 507 / 1097), 507px);
 }
 nav button,
 nav a {

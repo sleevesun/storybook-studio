@@ -70,10 +70,20 @@ for (const button of document.querySelectorAll('[data-pane]')) {
 for (const button of document.querySelectorAll('[data-preview]')) {
   button.addEventListener('click', () => {
     const image = button.querySelector('img')
-    const large = select('#shot img')
-    large.alt = image.alt
-    large.src = image.src
+    // 先展示已加载的缩略图。切换截图时，前一次请求只能更新已移除的图片。
+    const preview = image.cloneNode()
+    select('#shot img').replaceWith(preview)
     show(select('#shot'))
+    const full = new Image()
+    full.src = image.dataset.full
+    full
+      .decode()
+      .then(() => {
+        preview.src = full.src
+      })
+      .catch(() => {
+        // 弱网下保留预览，关闭再点开时可以重试。
+      })
   })
 }
 for (const dialog of document.querySelectorAll('dialog')) {

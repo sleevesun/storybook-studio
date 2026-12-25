@@ -119,8 +119,8 @@
           </div>
         </section>
         <div class="screens">
-          <div class="print upper" aria-hidden="true"><img src="assets/sock5.jpg" alt="" /></div>
-          <div class="print lower" aria-hidden="true"><img src="assets/bear3.jpg" alt="" /></div>
+          <div class="print upper" aria-hidden="true"><img src="assets/sock5.webp" fetchpriority="low" alt="" /></div>
+          <div class="print lower" aria-hidden="true"><img src="assets/bear3.webp" fetchpriority="low" alt="" /></div>
           <svg
             class="gleam"
             aria-hidden="true"
@@ -134,7 +134,9 @@
           </svg>
           <button type="button" class="desk" aria-label="放大备课台截图" data-preview>
             <img
-              src="assets/bear-desktop.jpg"
+              src="assets/bear-desktop.webp"
+              data-full="assets/bear-desktop.jpg"
+              fetchpriority="high"
               width="1807"
               height="1183"
               alt="电脑备课台，左边是小熊给小兔撑伞的插图，右边是英文讲稿和翻页提示"
@@ -142,7 +144,9 @@
           </button>
           <button type="button" class="cell" aria-label="放大手机陪读截图" data-preview>
             <img
-              src="assets/bear-phone.jpg"
+              src="assets/bear-phone.webp"
+              data-full="assets/bear-phone.jpg"
+              decoding="async"
               width="507"
               height="1097"
               alt="手机陪读页，同一张插画下方显示绘本原文和双语讲稿"

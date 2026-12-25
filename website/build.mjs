@@ -43,13 +43,14 @@ for (const name of [
   'site.css',
   'site.js',
   'assets/logo.svg',
+  'assets/bear3.webp',
+  'assets/sock5.webp',
+  'assets/bear-desktop.webp',
+  'assets/bear-phone.webp',
   'assets/bear-desktop.jpg',
   'assets/bear-phone.jpg',
 ]) {
   await copyFile(join(here, name), join(output, name))
-}
-for (const name of ['sock5.jpg', 'bear3.jpg']) {
-  await copyFile(join(root, 'public/images', name), join(output, 'assets', name))
 }
 const html = await readFile(join(here, 'index.html'), 'utf8')
 const page = html.replace(/{{(\w+)}}/g, (_, key) => {
