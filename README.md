@@ -2,6 +2,8 @@
 
 绘本搭子是一套本地优先的绘本备课与亲子陪读工作台。导入图片或 PDF 后，选择熟悉的备课助手，按孩子的听说能力准备讲稿，按家长的英语水平提供中文讲法。每本最多 64 页。安卓手机、iPhone 和平板可扫码连接电脑陪读，安卓手机也能用 USB 数据线连接。
 
+[官网下载](https://huiben.chordsun.com/) · [GitHub 备用下载与版本说明](https://github.com/sleevesun/storybook-studio/releases/latest)
+
 ## 打开绘本搭子
 
 - **Windows 10 / 11**　普通 Intel 或 AMD 电脑用 `绘本搭子-Windows-x64.zip`，ARM 电脑用 `绘本搭子-Windows-arm64.zip`。不确定时查看「设置 → 系统 → 系统信息 → 系统类型」。右键压缩包选「全部解压」，进入解压后的文件夹，双击 `绘本搭子.exe`。保留旁边的 `resources` 文件夹，无需另装运行环境。
@@ -59,6 +61,20 @@ node --inspect=127.0.0.1:9229 .\server.mjs
 ```
 
 按 `F12` 调试浏览器界面。要隔离测试数据，可在新的 PowerShell 窗口中先执行 `$env:STUDIO_CONFIG_DIR = Join-Path $env:TEMP 'storybook-debug'`，再启动服务。若已设置 `STUDIO_SHELF_DIR` 或 `STUDIO_LEGACY_SHELF`，它们会覆盖默认书库路径。
+
+### 构建下载网站
+
+在 GitHub Actions 里手动运行「Windows packages」，分别在 x64 和 ARM64 上测试、打包和启动验证。该流程只提供构建产物，不会对外发布。Mac 两种机型按上面的说明分别构建。
+
+官网使用与当前源码版本一致的正式版附件。从项目根目录运行以下命令，下载四个 ZIP 和校验文件，核对内容后生成独立的静态站点。安装包不进 Git 仓库。
+
+```sh
+tag="v$(node -p "require('./package.json').version")"
+gh release download "$tag" --dir "dist/$tag" --pattern 'Storybook-Studio-*.zip' --pattern SHA256SUMS.txt
+node website/build.mjs "dist/$tag"
+```
+
+只发布构建命令输出的目录。保留其中的 `releases/<版本号>/` 路径，先验证新文件，再切换首页。网站只展示软件、提供下载和安装指引，不运行书库或备课服务。
 
 ### macOS / Linux 命令行开发模式
 ```bash
