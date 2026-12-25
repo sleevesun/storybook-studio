@@ -6,6 +6,8 @@
 
 ## 打开绘本搭子
 
+当前发行包未使用开发者证书签名，Mac 版也未经过 Apple 公证。首次打开可能被系统拦截。请从官网或 GitHub 发布页下载并核对文件来源，参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445) 或 [Windows 应用安全说明](https://support.microsoft.com/zh-cn/windows/security/windows-security/app-browser-control-in-the-windows-security-app)。如果系统报告文件损坏或含恶意内容，请勿打开。
+
 - **Windows 10 / 11**　普通 Intel 或 AMD 电脑用 `绘本搭子-Windows-x64.zip`，ARM 电脑用 `绘本搭子-Windows-arm64.zip`。不确定时查看「设置 → 系统 → 系统信息 → 系统类型」。右键压缩包选「全部解压」，进入解压后的文件夹，双击 `绘本搭子.exe`。保留旁边的 `resources` 文件夹，无需另装运行环境。
 - **Mac**　使用与处理器匹配的桌面包，解压后打开 `绘本搭子.app`，支持 macOS 14 及以上。可在苹果菜单的「关于本机」确认是 Apple 芯片还是 Intel 处理器。
 - **安卓手机、iPhone、iPad 和安卓平板**　在电脑打开绘本搭子，点击顶栏二维码图标，开启陪读。同一 Wi-Fi 下用手机或平板扫码即可。无需在手机上安装应用或登录备课助手。
