@@ -36,7 +36,7 @@
 - 使用期间保留启动窗口。重复打开会复用同一端口上的绘本搭子。确认已保存后，在最初的启动窗口按 `Ctrl+C` 停止服务。关闭浏览器窗口后服务仍会运行。
 - PowerShell 允许本地脚本时也可以运行 `.\启动绘本搭子.ps1`，支持 `-Port 47641`、`-NoBrowser` 和 `-Lan`。若系统限制脚本执行，直接使用 `.bat` 或下面的 Node 命令即可，无需更改执行策略。
 - 可用的英语音色以「语音与外观」中的列表为准，Edge 在线音色需要联网。
-- 在 Windows 上使用系统的 .NET Framework 编译器、PowerShell 和 tar 构建免安装包。首次构建会下载并校验对应的 Node 运行时，输出到 `dist/`。构建时会检查运行时架构、用另一种解压工具验证中文文件名并逐文件比对内容。
+- 在 Windows 上使用系统的 .NET Framework 编译器、PowerShell 和 tar 构建免安装包。首次构建会下载并校验对应的 Node 运行时，输出到 `dist/`。构建时会检查运行时架构，按西文代码页解压以验证中文文件名，并逐文件比对内容。
 
 ```powershell
 npm.cmd run desktop:build:windows -- x64

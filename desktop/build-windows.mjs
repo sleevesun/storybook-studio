@@ -88,14 +88,16 @@ try {
   await run(csc, ['/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/utf8output',
     '/win32icon:' + join(project, 'desktop', 'Reading.ico'), '/out:' + join(app, '绘本搭子.exe'),
     join(project, 'desktop', 'WindowsLauncher.cs')], project)
-  // Windows 自带 tar 默认使用本机代码页。明确选择 UTF-8，其他语言的系统解压后也保留中文文件名。
-  await run(tar, ['-acf', zip, '--options', 'zip:hdrcharset=UTF-8', folder], stage)
   const check = join(stage, 'check')
-  // 用另一种解压器核对文件名。未标记 UTF-8 的条目按西文代码页读取，避免本机中文环境掩盖乱码。
+  // 非中文 Windows 上 tar.exe 会把命令行中的中文路径替换为问号。用 Unicode 路径创建 ZIP，
+  // 再按西文代码页解压，只有正确标记 UTF-8 的中文文件名才能通过下面的逐文件校验。
   await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', [
     "$ErrorActionPreference = 'Stop'",
+    "[AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)",
     'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    "$zip = (Get-ChildItem -LiteralPath . -Filter '*.zip' -File).FullName",
+    `$zip = Join-Path $PWD '${zip}'`,
+    `$app = Join-Path $PWD '${folder}'`,
+    '[IO.Compression.ZipFile]::CreateFromDirectory($app, $zip, [IO.Compression.CompressionLevel]::Optimal, $true, [Text.Encoding]::UTF8)',
     "[IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $PWD 'check'), [Text.Encoding]::GetEncoding(437))",
   ].join('; ')], stage)
   for (const path of await readdir(app, { recursive: true, withFileTypes: true })) {
