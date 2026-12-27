@@ -409,7 +409,7 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
     const init = await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'storybook-studio', version: '1.3.0' },
+      clientInfo: { name: 'storybook-studio', version: '1.4.0' },
     })
     const transport = id === 'doubao' ? doubaoImageTransport(init) :
       init.agentCapabilities?.promptCapabilities?.image === true ? 'inline' : null
