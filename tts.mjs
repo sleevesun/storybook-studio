@@ -1,5 +1,6 @@
 import { ServiceError } from './catalog.mjs'
 import { safeEndpoint } from './endpoints.mjs'
+import { speechRate } from './public/state.mjs'
 
 const onlineVoices = [
   ['en-GB-SoniaNeural', 'Sonia · 英式女声'],
@@ -246,7 +247,7 @@ const escXml = (s) =>
 
 export function selectSpeech(config, lang, speed) {
   const style = speechStyles[config.style] || speechStyles.natural
-  const rate = Math.min(1.5, Math.max(0.5, Math.round(speed * style.rate * 100) / 100))
+  const rate = speechRate(speed, style.rate)
   const voice = lang.startsWith('zh') ? config.voiceZh || config.voice : config.voice
   // These APIs return normal-speed MP3. The player changes tempo while preserving pitch.
   const inPlayer = ['qwen', 'mimo', 'breeze'].includes(config.provider)

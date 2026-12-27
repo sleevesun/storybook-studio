@@ -91,6 +91,43 @@ async function requestServerTTS(text, lang, speed, bookId, signal, options = {})
   return blob
 }
 
+// 只在本机处理播放副本，调整强度时不请求重新合成，也不影响已保存的整本音频。
+let speechDecoder, toneFallbackShown = false
+async function expressAudio(blob, lang, signal) {
+  const strength = state.intensity ?? 50
+  if (strength === 50 || signal.aborted) return blob
+  try {
+    speechDecoder ??= new OfflineAudioContext(1, 1, 24000)
+    const decoded = await speechDecoder.decodeAudioData(await blob.arrayBuffer())
+    signal.throwIfAborted()
+    const samples = decoded.getChannelData(0).slice()
+    for (let ch=1; ch<decoded.numberOfChannels; ch++) {
+      const other = decoded.getChannelData(ch)
+      for (let i=0; i<samples.length; i++) samples[i] += (other[i]-samples[i])/(ch+1)
+    }
+    const task = new Worker('/intonation.mjs', {type:'module'})
+    let cancel
+    try {
+      const pcm = await new Promise((resolve, reject) => {
+        cancel = () => reject(signal.reason)
+        signal.addEventListener('abort',cancel,{once:true})
+        task.onmessage = e => resolve(e.data)
+        task.onerror = task.onmessageerror = reject
+        task.postMessage({ samples, intensity:strength, chinese:lang.startsWith('zh') },[samples.buffer])
+      })
+      return new Blob([pcm],{type:'audio/wav'})
+    } finally {
+      signal.removeEventListener('abort',cancel)
+      task.terminate()
+    }
+  } catch (err) {
+    if (signal.aborted) throw err
+    if (!toneFallbackShown) notice('当前设备无法调整语气，已播放原声。')
+    toneFallbackShown = true
+    return blob
+  }
+}
+
 function stopPreview() {
   const item = previewAudio
   if (!item) return
@@ -112,17 +149,20 @@ function stopPreview() {
 
 function applyDeviceTone(utterance, speed, style) {
   const rate = ttsState.styles?.[style]?.rate || 1
-  utterance.rate = Math.min(1.5, Math.max(0.5, (Number(speed) || 0.87) * rate))
-  utterance.pitch = style === 'playful' ? 1.12 : style === 'bedtime' ? 0.92 : 1
+  utterance.rate = stateTools.speechRate(Number(speed) || 0.87, rate)
+  // 系统语音没有可编辑的音频流。按句型调节音调，保留系统自己的发音。
+  const base = style === 'playful' ? 1.12 : style === 'bedtime' ? .92 : 1
+  const emphasis = /[?!？！]/.test(utterance.text) ? .14 : .065
+  utterance.pitch = base + emphasis * ((state.intensity ?? 50) - 50) / 50
 }
 
-async function audition(button, lang, config, say) {
+async function audition(button, lang, config, say, samples) {
   const toggle = previewAudio?.button === button
   stopPreview()
   if (toggle) return
   stopSound()
   const cn = lang === 'zh-CN'
-  const speed = Number($('#speedSelect')?.value) || state.speed
+  const speed = state.speed
   const item = { button, original: button.innerHTML, controller: new AbortController() }
   previewAudio = item
   const finish = (error) => {
@@ -152,10 +192,17 @@ async function audition(button, lang, config, say) {
       speechSynthesis.speak(u)
       return
     }
-    const blob = await requestServerTTS('', lang, speed, '', item.controller.signal, { config })
+    // 千问每次采样会有差异。比较语速和语气时始终用同一段示例录音。
+    const key = config.provider === 'qwen' ? [lang,cn ? config.voiceZh : config.voice,config.style].join('/') : ''
+    const cached = key && samples?.get(key)
+    const signal = item.controller.signal
+    const blob = cached || await requestServerTTS('', lang, speed, '', signal, { config })
     if (previewAudio !== item) return
-    const audio = (item.audio = new Audio(URL.createObjectURL(blob)))
-    audio.playbackRate = blob.playbackRate
+    if (key && !cached) samples?.set(key,blob)
+    const adjusted = await expressAudio(blob,lang,signal)
+    if (previewAudio !== item) return
+    const audio = (item.audio = new Audio(URL.createObjectURL(adjusted)))
+    audio.playbackRate = cached ? stateTools.speechRate(speed, ttsState.styles?.[config.style]?.rate) : blob.playbackRate
     audio.onended = () => finish()
     audio.onerror = () => finish('音频无法播放，请换一个音色。')
     playing()
@@ -167,8 +214,95 @@ async function audition(button, lang, config, say) {
 
 const voiceServiceName = (id, name) => id === 'custom' ? '自定义朗读服务' : name
 
+// 速度和语气在绘本馆中即时保存。完整语音设置与陪读浮层共用这两个控件。
+const speedPresets = [.7, .87, 1, 1.15, 1.25, 1.5]
+const tempoText = value => `${Number(value.toFixed(2))}×`
+
+function tuningPanel() {
+  const range = (key, title, min, max, step, minus, plus, ticks) => {
+    const value = key === 'speed' ? tempoText(state.speed) : state.intensity
+    const button = (direction, symbol, name) => `<button type="button" class="tune-step" data-adjust="${direction}" aria-label="${name}" title="${name}">${icon(symbol,16)}</button>`
+    return `<div class="tune-range" data-tuning="${key}">
+      <div class="tune-heading"><label for="${key}Select">${title}</label>
+        <output for="${key}Select">${value}</output></div>
+      <div class="tune-track">
+        ${button(-1,'Minus',minus)}
+        <input type="range" id="${key}Select" min="${min}" max="${max}" step="${step}" value="${state[key]}">
+        ${button(1,'Plus',plus)}
+      </div>
+      <div class="tune-ticks">${ticks.map(([n,name])=>
+        `<button type="button" data-preset="${n}" aria-pressed="${n===state[key]}">${name}</button>`
+      ).join('')}</div>
+    </div>`
+  }
+  const {min,max,step} = stateTools.speedRange
+  return `<div class="tuning-panel">
+    ${range('speed','朗读语速',min,max,step,'减慢 0.01 倍','加快 0.01 倍',speedPresets.map(n=>[n,tempoText(n)]))}
+    ${range('intensity','语气强度',0,100,5,'减弱语气','增强语气',[[0,'更克制'],[50,'原声'],[100,'更生动']])}
+  </div>`
+}
+
+function showTuning() {
+  for (const el of document.querySelectorAll('[data-tuning]')) {
+    const key = el.dataset.tuning
+    const n = state[key]
+    const slider = el.querySelector('input')
+    const value = key === 'speed' ? tempoText(n) : String(n)
+    slider.value = String(n)
+    slider.setAttribute('aria-valuetext', key === 'speed' ? `${n} 倍` : n === 50 ? '50，原声' : `${n}，${n<50?'更克制':'更生动'}`)
+    slider.style.setProperty('--fill', `${(n-slider.min)/(slider.max-slider.min)*100}%`)
+    el.querySelector('output').textContent = value
+    el.querySelector('[data-adjust="-1"]').disabled = n <= +slider.min
+    el.querySelector('[data-adjust="1"]').disabled = n >= +slider.max
+    for (const b of el.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed',String(+b.dataset.preset===n))
+  }
+  for (const b of document.querySelectorAll('.tempo')) {
+    b.textContent = tempoText(state.speed)
+    b.title = `${b.textContent}，调整语速和语气`
+    b.setAttribute('aria-label', b.title)
+  }
+}
+
+function setTuning(key,value,immediate=true) {
+  if (key === 'speed' && stateTools.validSpeed(value)) state.speed = Math.round(value*100)/100
+  else if (key === 'intensity' && stateTools.validIntensity(value)) state.intensity=value
+  else return
+  showTuning()
+  if (key === 'speed' && view === 'read' && audioEl?.rateForSpeed)
+    audioEl.playbackRate = audioEl.rateForSpeed(state.speed)
+  save(immediate)
+}
+
+function bindTuning(onChange) {
+  showTuning()
+  for (const row of document.querySelectorAll('[data-tuning]')) {
+    const slider = row.querySelector('input')
+    const key = row.dataset.tuning
+    const update = (value,immediate) => {
+      stopPreview()
+      setTuning(key,value,immediate)
+      onChange?.()
+    }
+    slider.oninput = () => update(+slider.value,false)
+    slider.onchange = () => update(+slider.value,true)
+    for (const b of row.querySelectorAll('button')) {
+      b.onclick = () => {
+        if (b.dataset.preset) slider.value = b.dataset.preset
+        else if (+b.dataset.adjust < 0) slider.stepDown()
+        else slider.stepUp()
+        update(+slider.value,true)
+      }
+    }
+  }
+}
+
+function openTempo() {
+  popup('tempo','语速和语气',tuningPanel())
+  bindTuning()
+}
 function setupSpeechSettings(local) {
   const pane = $('#stab-audio')
+  const samples = new Map()
   let poll,
     disposed = false,
     style = ttsState.style || 'natural'
@@ -183,22 +317,8 @@ function setupSpeechSettings(local) {
   const canListen = !!window.speechSynthesis?.speak && typeof SpeechSynthesisUtterance === 'function'
   const previews = `<button type="button" class="chip" id="ttsTestBtn">${icon('Volume2', 15)}试听英文</button>
     <button type="button" class="chip" id="ttsTestZh">${icon('Volume2', 15)}试听中文</button>`
-  const initial = { speed:state.speed, style, voice:deviceVoice('ttsVoice') || '', voiceZh:deviceVoice('ttsVoiceZh') || '' }
-  const appearance = `<div class="voicePair voiceAppearance">
-    ${label(
-      '朗读语速（自动保存）',
-      '<select id="speedSelect">' +
-        opt(
-          [
-            [0.7, '慢速 · 0.7×'],
-            [0.87, '稍慢 · 0.87×'],
-            [1, '正常 · 1×'],
-            [1.15, '稍快 · 1.15×'],
-          ],
-          state.speed,
-        ) +
-        '</select>',
-    )}
+  const initial = { speed:state.speed, intensity:state.intensity, style, voice:deviceVoice('ttsVoice') || '', voiceZh:deviceVoice('ttsVoiceZh') || '' }
+  const appearance = `<div class="voiceAppearance">
     ${label(
       '外观',
       '<select id="themeSelect">' +
@@ -236,6 +356,7 @@ function setupSpeechSettings(local) {
         )
         .join('')}
     </div>
+    ${tuningPanel()}
     <div id="ttsStatus" role="status"></div>
     <div class="voiceFooter">
       ${previews}
@@ -245,7 +366,8 @@ function setupSpeechSettings(local) {
       : `<p class="sub">${local ? '未能获取朗读服务，请重新打开设置。' : ttsState.provider === 'system'
         ? (canListen ? '这里选择的音色只用于这台设备。' : '当前浏览器不支持设备朗读，请用系统浏览器打开，或在电脑上准备整本音频。')
         : '优先使用电脑上的' + esc(voiceServiceName(ttsState.provider, ttsState.name)) + '。' + (canListen ? '下方可试听这台设备的备用音色。' : '')}</p>
-        ${canListen ? device + '<div class="voiceFooter devicePreview">' + previews + '</div><div id="ttsStatus" role="status"></div>' : ''}
+        ${canListen ? device : ''}${tuningPanel()}
+        ${canListen ? '<div class="voiceFooter devicePreview">' + previews + '</div><div id="ttsStatus" role="status"></div>' : ''}
         ${appearance}
         ${local ? '' : '<p class="companionHelp">' + icon('Monitor', 18) + '<span>在电脑上选择备课助手并生成讲稿。手机和平板无需安装助手，保持电脑开启即可陪读。</span></p>'}`
   refreshVoiceOptions()
@@ -254,13 +376,8 @@ function setupSpeechSettings(local) {
     document.documentElement.dataset.theme = state.theme
     save()
   }
-  const speed = $('#speedSelect')
   if (!local || !engines.length) {
-    speed.onchange = () => {
-      stopPreview()
-      state.speed = +speed.value
-      save(true)
-    }
+    bindTuning()
     if (!canListen) return
     speechPaneCleanup = stopPreview
     const status = $('#ttsStatus')
@@ -290,6 +407,7 @@ function setupSpeechSettings(local) {
     saveButton = $('#ttsSaveBtn')
   const undoButton = $('#undoVoice')
   const isDevice = () => select.value === 'system' && ttsState.provider === 'system'
+  bindTuning(updateUndo)
   const playEnglish = $('#ttsTestBtn'),
     playChinese = $('#ttsTestZh')
   const say = (msg, cls = '') => {
@@ -388,7 +506,7 @@ function setupSpeechSettings(local) {
     updateTones()
     const missing = meta.requiresKey && (!same || !ttsState.ready)
     const advanced = meta.requiresKey || id === 'custom'
-    $('#voiceNote').textContent = isDevice() ? '音色、朗读风格和语速自动保存。' :
+    $('#voiceNote').textContent = isDevice() ? '音色、朗读风格、语速和语气自动保存。' :
       advanced ? (missing ? '请先打开高级设置连接此服务。已有音频仍可播放。' : '') +
         '朗读文字将交给' + voiceServiceName(id, meta.name) + '处理，可能消耗账号额度。' :
       (ttsState.packs?.[id]?.installed && id === 'qwen'
@@ -463,8 +581,8 @@ function setupSpeechSettings(local) {
   function updateUndo() {
     const changed = isDevice() && (style !== initial.style ||
       (deviceVoice('ttsVoice') || '') !== initial.voice || (deviceVoice('ttsVoiceZh') || '') !== initial.voiceZh)
-    undoButton.hidden = !changed && state.speed === initial.speed
-    undoButton.textContent = isDevice() ? '撤销调整' : '撤销语速'
+    undoButton.hidden = !changed && state.speed === initial.speed && state.intensity === initial.intensity
+    undoButton.textContent = isDevice() ? '撤销调整' : '撤销微调'
   }
   let savedTone = initial.style
   function writeDeviceStyle() {
@@ -493,15 +611,14 @@ function setupSpeechSettings(local) {
     })
     deviceStyleWrite = write
   }
-  async function saveDevice(onlySpeed = false) {
+  async function saveDevice(onlyTuning = false) {
     stopPreview()
-    if (!onlySpeed && !isDevice()) {
+    if (!onlyTuning && !isDevice()) {
       modalDirty = true
       say('点「应用朗读服务」后生效。')
       return
     }
-    state.speed = +speed.value
-    if (!onlySpeed) {
+    if (!onlyTuning) {
       for (const [id, key] of [['#sysVoiceSelect','ttsVoice'], ['#sysVoiceZh','ttsVoiceZh']]) {
         const value = $(id).dataset.pending
         if (value != null) state[key] = value
@@ -514,7 +631,9 @@ function setupSpeechSettings(local) {
     return ok
   }
   undoButton.onclick = async () => {
-    speed.value = String(initial.speed)
+    state.speed = initial.speed
+    state.intensity = initial.intensity
+    showTuning()
     const device = isDevice()
     if (device) {
       style = initial.style
@@ -526,14 +645,13 @@ function setupSpeechSettings(local) {
     }
     const ok = await saveDevice(!device)
     if (ok && !disposed && undoButton.hidden && device === isDevice() && (!device || savedTone === initial.style))
-      say(device ? '已恢复本次调整前的设置。' : '已恢复原语速。')
+      say(device ? '已恢复本次调整前的设置。' : '已恢复原来的语速和语气。')
   }
   select.onchange = () => {
     style = ttsState.style || 'natural'
     modalDirty = select.value !== ttsState.provider
     draw()
   }
-  speed.onchange = () => saveDevice(true)
   for (const id of ['#sysVoiceSelect','#sysVoiceZh']) {
     $(id).addEventListener('change', e => {
       e.target.dataset.pending = e.target.value
@@ -565,8 +683,8 @@ function setupSpeechSettings(local) {
     say('请先完成朗读服务的连接设置。')
     return true
   }
-  playEnglish.onclick = () => { if (!needsConnection()) return audition(playEnglish, 'en-US', payload(), say) }
-  playChinese.onclick = () => { if (!needsConnection()) return audition(playChinese, 'zh-CN', payload(), say) }
+  playEnglish.onclick = () => { if (!needsConnection()) return audition(playEnglish, 'en-US', payload(), say, samples) }
+  playChinese.onclick = () => { if (!needsConnection()) return audition(playChinese, 'zh-CN', payload(), say, samples) }
   saveButton.onclick = async () => {
     if (needsConnection()) return
     stopPreview()
@@ -655,15 +773,16 @@ function highlightSpokenLine(role = '') {
     el.removeAttribute('aria-current')
   })
   if (!role) return
-  const key = role === 'bridge' ? role : (view === 'read' ? 'r' : 'w') + role
+  if (view === 'read') {
+    syncCaption(role)
+    return
+  }
+  const key = role === 'bridge' ? role : 'w' + role
   const el = $('[data-do="speakline:' + key + '"]')
   if (el) {
     el.classList.add('currentNarration')
     el.setAttribute('aria-current', 'true')
-    if (view === 'read' && !modal.open) {
-      const row = el.closest('.phraseRow') || el
-      row.scrollIntoView({ block: 'nearest' })
-    }
+    if (!modal.open) el.closest('.pair')?.scrollIntoView({ block: 'nearest' })
   }
 }
 
@@ -676,7 +795,7 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
   const fallback = id === 'original' && book.lang === '中文' ? 'zh-CN' : 'en-US'
   const items =
     id === 'all' && customText == null
-      ? narrationPage(idx, book, view === 'read')
+      ? narrationPage(idx, book, view === 'read').slice(source.start || 0)
       : text?.trim()
         ? [{ text, lang: customLang || detectTextLang(text, fallback), unit: source.unit || speechUnit(id) }]
         : []
@@ -688,6 +807,7 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
     bookId = source.bookId ?? book.id
   // 预习慢听复用原书的发音，避免再请求服务和覆盖重做的句子。
   const recordedRate = source.recordedRate || rate
+  const liveRate = () => view === 'read' && !source.recordedRate ? state.speed : rate
   const { style = 'natural', provider: engine, revision, requiresKey, ready } = ttsState
   const device = engine === 'system'
   let current = 0,
@@ -698,7 +818,7 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
   speakId = id
   updatePlay()
   // 老版整页朗读只保存一个文件。重启后未填密钥时，保留这类书的离线回放。
-  if (id === 'all' && requiresKey && !ready && items.length > 1 && items.length < 120 && provider.isLocal) {
+  if (id === 'all' && !source.start && requiresKey && !ready && items.length > 1 && items.length < 120 && provider.isLocal) {
     const joined = [p.line, view === 'read' && p.bridge].filter(Boolean).join('\n')
     if (joined && joined.length <= 4000) {
       const old = { text: joined, lang: detectTextLang(joined) }
@@ -749,7 +869,7 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
     const next = (utter = new SpeechSynthesisUtterance(item.text))
     if (choice) next.voice = choice
     next.lang = choice?.lang || item.lang
-    applyDeviceTone(next, rate, style)
+    applyDeviceTone(next, liveRate(), style)
     next.onend = finishLine
     next.onerror = () => {
       if (!signal.aborted) {
@@ -783,9 +903,16 @@ async function speak(id, customText = null, customLang = null, rate = state.spee
       const blob = buffered ? await buffered : await load(item)
       if (blob instanceof Error) throw blob
       if (signal.aborted) return
-      audioUrl = URL.createObjectURL(blob)
+      const adjusted = await expressAudio(blob,item.lang,signal)
+      if (signal.aborted) return
+      audioUrl = URL.createObjectURL(adjusted)
       const player = (audioEl = new Audio(audioUrl))
-      player.playbackRate = Math.max(0.5, Math.min(2, ((blob.playbackRate || 1) * rate) / recordedRate))
+      // 部分服务把语速直接合成在录音里，另一些交给播放器。按实际倍率的比值调节二者。
+      const multiplier = ttsState.styles?.[style]?.rate
+      const original = stateTools.speechRate(recordedRate, multiplier)
+      const base = blob.playbackRate || 1
+      player.rateForSpeed = speed => base * stateTools.speechRate(speed, multiplier) / original
+      player.playbackRate = player.rateForSpeed(liveRate())
       player.onended = finishLine
       player.onerror = () => fallbackToDevice()
       await player.play()

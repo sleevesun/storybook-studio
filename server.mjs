@@ -56,6 +56,7 @@ async function jsonBody(req, max) {
 
 const types = {
   css: 'text/css',
+  woff2: 'font/woff2',
   js: 'text/javascript',
   mjs: 'text/javascript',
   html: 'text/html',
@@ -514,7 +515,7 @@ export function studio({
       'Referrer-Policy': 'no-referrer',
       'Cross-Origin-Resource-Policy': 'same-origin',
       'Content-Security-Policy':
-        "default-src 'none'; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'none'; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self'; font-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     }
     function send(status, body, type = 'application/json', extraHeaders = {}) {
       res.writeHead(status, { ...headers, 'Content-Type': type + '; charset=utf-8', ...extraHeaders })
@@ -654,7 +655,7 @@ export function studio({
         if (path === '/favicon.ico') return send(204, '', 'text/plain')
         const file = path === '/' ? '/index.html' : path
         if (
-          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples|speech)\.js|(?:style|coach|speech)\.css|(?:state|guide)\.mjs|vendor\/pdf(?:\.worker)?\.mjs|images\/(?:hero|sock[0-5]|bear[0-3])\.jpg)$/.test(
+          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples|speech|illustrations|workbench)\.js|(?:style|coach|speech|workbench)\.css|(?:state|guide|intonation)\.mjs|vendor\/(?:pdf(?:\.worker)?\.mjs|bree-serif-latin-400-normal\.woff2)|images\/(?:storybook\.svg|(?:hero|sock[0-5]|bear[0-3])\.jpg))$/.test(
             file,
           )
         ) {

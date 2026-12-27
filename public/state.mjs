@@ -32,7 +32,7 @@ export function migratePages(state, book) {
 export function syncProfiles(state) {
   if (!Array.isArray(state.profiles) || !state.profiles.length) {
     state.profiles = [{
-      id: 'p-default', name: state.name || '朵朵',
+      id: 'p-default', name: state.name || '小绵',
       age: Number(state.age ?? 3), months: Number(state.months ?? 6),
       level: Number(state.level ?? 1), reply: Number(state.reply ?? 0),
     }]
@@ -42,12 +42,24 @@ export function syncProfiles(state) {
   for (const field of ['name', 'age', 'months', 'level', 'reply']) state[field] = active[field]
 }
 
+// 语速与语气都是播放偏好，调节它们不应改写已生成的讲稿。
+export const speedRange = { min: 0.5, max: 1.5, step: 0.01 }
+export const validSpeed = v => Number.isFinite(v) && v >= speedRange.min && v <= speedRange.max
+// 朗读风格也会改变实际速度。试听、合成与播放中调整都按同一规则取值。
+export const speechRate = (speed, multiplier = 1) =>
+  Math.min(speedRange.max, Math.max(speedRange.min, Math.round(speed * multiplier * 100) / 100))
+export const validIntensity = v => Number.isInteger(v) && v >= 0 && v <= 100
+const validLayout = v => v === 'side' || v === 'picture'
+
 export function normalizeState(raw = {}, books = []) {
   const state = {
-    speed: 0.87, theme: 'auto', ttsVoice: '', ttsVoiceZh: '', showOriginal: true, autoRead: false,
+    theme: 'auto', ttsVoice: '', ttsVoiceZh: '', showOriginal: true, autoRead: false,
     font: 1, show: true, edits: {}, pos: {}, plans: {}, history: [],
     parentLevel: 0, helpMode: raw.show === false ? 'plain' : 'auto', favorites: [],
     ...structuredClone(raw),
+    speed: validSpeed(raw.speed) ? Math.round(raw.speed * 100) / 100 : 0.87,
+    intensity: validIntensity(raw.intensity) ? raw.intensity : 50,
+    readerLayout: validLayout(raw.readerLayout) ? raw.readerLayout : 'side',
   }
   syncProfiles(state)
   state.history = (state.history || []).map((h, i) => ({ ...h, id: h.id || 'old-' + i }))
@@ -66,7 +78,7 @@ export function normalizeState(raw = {}, books = []) {
 }
 
 const fields = new Set([
-  'activeProfile', 'speed', 'theme', 'ttsVoice', 'ttsVoiceZh', 'showOriginal', 'autoRead',
+  'activeProfile', 'speed', 'intensity', 'readerLayout', 'theme', 'ttsVoice', 'ttsVoiceZh', 'showOriginal', 'autoRead',
   'font', 'show', 'layout', 'currentBook', 'parentLevel', 'helpMode',
 ])
 const lists = new Set(['history', 'profiles', 'favorites'])
@@ -108,6 +120,9 @@ export function applyChanges(current, changes, check = true) {
       typeof key === 'string' && /^[\w.-]{1,160}$/.test(key) && !Object.hasOwn(Object.prototype, key),
     )) throw new InvalidChange()
     const [k, id, field] = path
+    if (k === 'speed' && !validSpeed(value)) throw new InvalidChange()
+    if (k === 'intensity' && !validIntensity(value)) throw new InvalidChange()
+    if (k === 'readerLayout' && !validLayout(value)) throw new InvalidChange()
     if (k === 'parentLevel' && ![0,1,2,3].includes(value)) throw new InvalidChange()
     if (k === 'helpMode' && !['auto','full','pair','plain','cue'].includes(value)) throw new InvalidChange()
     if (k === 'favorites' && value !== undefined &&

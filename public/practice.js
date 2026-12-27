@@ -46,6 +46,14 @@ function practiceCards(b) {
   return cards
 }
 const sameCard = (a,b) => a.bookId === b.bookId && a.pageId === b.pageId && a.text === b.text
+function toggleFavoriteCard(card) {
+  const saved = state.favorites.some(item => sameCard(item,card))
+  if (saved) state.favorites = state.favorites.filter(item => !sameCard(item,card))
+  else state.favorites.push(stateTools.favoriteCard(card))
+  save(true)
+  syncFavoriteButtons()
+  return !saved
+}
 function cardLocation(c) {
   const b = books.find(b=>b.id===c.bookId)
   const i = b?.pages.findIndex((p,i)=>stateTools.pageId(p,i)===c.pageId) ?? -1
@@ -85,7 +93,7 @@ function drawPractice() {
   const s = practice, c = s.cards[s.at]
   const title = s.favorites ? '常用表达' : s.single ? '练习这句' : '家长预习'
   if (!c) {
-    popup('practice',title,'<p>'+(s.favorites?'点英文旁的「练习」，再点「收藏」就能放到这里。':'这本书还没有可练习的英文讲稿。')+'</p>')
+    popup('practice',title,'<p>'+(s.favorites?'点讲稿中英文句子旁的爱心，就能把它收藏到这里。':'这本书还没有可练习的英文讲稿。')+'</p>')
     return
   }
   const {b,i} = cardLocation(c)
@@ -190,15 +198,10 @@ async function trainingAction(action) {
     return
   }
   if (action==='star') {
-    const item=state.favorites.find(v=>sameCard(v,c))
-    if (item) {
-      state.favorites=state.favorites.filter(v=>!sameCard(v,c))
-      if (s.favorites) {
-        s.cards.splice(s.at,1)
-        s.at=Math.max(0,Math.min(s.cards.length-1,s.at))
-      }
-    } else state.favorites.push(stateTools.favoriteCard(c))
-    save(true)
+    if (!toggleFavoriteCard(c) && s.favorites) {
+      s.cards.splice(s.at,1)
+      s.at=Math.max(0,Math.min(s.cards.length-1,s.at))
+    }
   } else if (action==='focus') {
     s.focus=!s.focus
     s.cards=s.focus?s.all.filter(c=>c.focus):s.all

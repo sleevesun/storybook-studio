@@ -54,36 +54,9 @@
 .unitVoice { display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; min-height:44px; padding:0; border-radius:50%; color:inherit; vertical-align:middle; margin-left:4px; flex-shrink:0 }
 .parentCue > .unitVoice { float:right }
 /* 工具栏变窄时先让出图标位置，动作名称保持可见。 */
-@container bookbar (max-width:1190px) {
-  .actions .ghost svg { display:none }
-  .nameRow:has(.sampleLabel) .saved { display:none }
-}
-@media (min-width:551px) and (max-width:1040px) {
-  .bar .actions .ghost { width:auto; padding-inline:8px }
-  .bar .actions .ghost span { display:inline }
-  .bar .actions .ghost svg { display:none }
-}
 @media (min-width:551px) and (max-width:990px) {
-  .bar:has(.nameRow) {
-    display:grid; grid-template-columns:minmax(0,1fr) auto;
-    gap:10px; padding-block:12px;
-  }
-  .bar .layouts { width:auto; order:0 }
-  .bar .layouts button { flex:auto; padding-inline:9px }
-  .bar .layouts svg { display:none }
-  .bar .nameRow ~ .actions { grid-column:1/-1 }
-  .bar .nameRow ~ .actions button { flex:1; min-height:42px; white-space:nowrap }
-  .bar .nameRow ~ .actions .primary { flex:1.2 }
   .flow aside { top:132px }
   .flow article { scroll-margin-top:128px }
-}
-@media (min-width:710px) and (max-width:990px) {
-  .bar .nameRow ~ .actions .ghost svg { display:block }
-}
-@media (max-width:550px) {
-  .bar .actions .ghost.bookAudioBtn { width:auto; padding-inline:7px }
-  .bar .actions .ghost.bookAudioBtn span { display:inline; font-size:13px }
-  .bar .actions .bookAudioBtn svg { display:none }
 }
 @media (max-width:600px) {
   .voiceEditor { gap:12px }
@@ -99,8 +72,6 @@
   .narrationPages select { font-size:14px }
 }
 @media (max-width:470px) {
-  .bar:has(.bookAudioBtn) .nameRow { flex-basis:100% }
-  .bar:has(.bookAudioBtn) .actions { width:100%; justify-content:space-between; flex-wrap:wrap }
   .voiceModes { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
 @media (prefers-reduced-motion:no-preference) {
@@ -108,6 +79,60 @@
   .voiceModes button:active,.unitVoice:active,.narration button:active,.voiceFooter button:active { transform:scale(.97) }
 }
 
-.guidedLines .currentNarration,
-.turnCue .currentNarration,
-.reader .bridge .currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }
+.turnCue .currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }
+
+/* 工作台和陪读的语速、语气使用相同的可键盘调节的原生滑杆。 */
+.tuning-panel { min-width:0; display:grid; gap:14px; font-variant-numeric:tabular-nums }
+.tune-range { min-width:0; display:grid; gap:1px }
+.tune-heading,.tune-track { display:flex; gap:10px; align-items:center }
+.tune-heading { justify-content:space-between; font-size:14px; font-weight:600 }
+.tune-heading output { color:var(--blue); font-size:16px; font-weight:650 }
+.tune-track .tune-step {
+  flex:none; width:36px; height:36px; padding:0; background:var(--tray);
+  color:var(--ink); border-radius:50%; touch-action:manipulation;
+}
+.tune-track input[type=range] {
+  --rail:color-mix(in srgb,var(--muted) 27%,var(--panel));
+  appearance:none; -webkit-appearance:none; cursor:pointer; min-width:0; min-height:40px;
+  margin:0; padding:0; border:0; color:var(--blue); background:transparent; touch-action:pan-y;
+}
+.tune-track input::-webkit-slider-runnable-track {
+  height:5px; border-radius:5px;
+  background:linear-gradient(to right,currentColor var(--fill),var(--rail) var(--fill));
+}
+.tune-track input::-webkit-slider-thumb {
+  appearance:none; width:22px; height:22px; border-radius:50%; margin-top:-8.5px;
+  border:2px solid var(--blue); background:var(--panel); box-shadow:0 2px 5px #182b3d2e;
+}
+.tune-track input::-moz-range-track { height:5px; border-radius:5px; background:var(--rail) }
+.tune-track input::-moz-range-progress { height:5px; border-radius:5px; background:var(--blue) }
+.tune-track input::-moz-range-thumb { width:18px; height:18px; border-radius:50%; border:2px solid var(--blue); background:var(--panel) }
+.tune-ticks { display:grid; gap:5px; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column }
+.tune-ticks button {
+  background:var(--tray); color:var(--muted); min-width:0; font-size:13px; padding:0 2px;
+  white-space:nowrap; min-height:32px; border-radius:9px; font-weight:550; touch-action:manipulation;
+}
+.tune-ticks button[aria-pressed=true] { background:var(--active); color:var(--contrast) }
+.tune-range[data-tuning=intensity] .tune-ticks { display:flex; justify-content:space-between }
+.tune-range[data-tuning=intensity] .tune-ticks button { background:none; border-radius:18px; padding:0 8px }
+.tune-range[data-tuning=intensity] button[aria-pressed=true] { color:var(--blue); background:var(--wash) }
+.tune-range + .tune-range { padding-top:14px; border-top:1px solid var(--line) }
+.voiceAppearance .field { display:flex; gap:20px; justify-content:space-between; align-items:center; margin:0 }
+.voiceAppearance .field span { flex:none; margin:0 }
+.voiceAppearance select { width:min(192px,65%) }
+#stab-audio .tuning-panel { margin-top:2px }
+#stab-audio .voiceFooter { flex-wrap:wrap; gap:7px }
+#stab-audio .voiceFooter #undoVoice { padding:0 9px; font-size:13px }
+#stab-audio .voiceFooter #ttsSaveBtn { white-space:nowrap }
+@media (max-width:480px) {
+  .tune-track { gap:7px }
+  .tune-ticks { gap:4px }
+  .tune-ticks button { font-size:12px; min-height:36px }
+}
+@media (max-width:365px) {
+  [data-tuning=speed] .tune-ticks { grid-template-columns:repeat(3,minmax(0,1fr)); grid-auto-flow:row }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .tuning-panel button { transition:transform .14s var(--ease),opacity .14s var(--ease) }
+  .tuning-panel button:active:not(:disabled) { transform:scale(.95) }
+}

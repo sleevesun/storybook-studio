@@ -10,25 +10,18 @@ function parentSelect(level = state.parentLevel) {
 function currentHelp() {
   return state.helpMode === 'auto' ? helpOptions[state.parentLevel]?.[0] || 'full' : state.helpMode
 }
-function helpSelect(p) {
-  const names = helpOptions.map(([k,t]) => [k, k === 'plain' && p.teachLang !== 'en' ? '只看讲稿' : t])
-  return '<select class="helpSelect" aria-label="讲稿显示方式" data-help>' + opt(names,currentHelp()) + '</select>'
+function helpChoices(p) {
+  return helpOptions.map(([k,t]) => [k, k === 'plain' && p.teachLang !== 'en' ? '只看讲稿' : t])
 }
-document.addEventListener('change', ev => {
-  if (!ev.target.matches?.('[data-help]')) return
-  stopSound()
-  state.helpMode = ev.target.value
-  readMore = ''
-  save()
-  render()
-  $('[data-help]')?.focus({ preventScroll:true })
-})
+function showTranslations() {
+  return state.show !== false && ['full','pair'].includes(currentHelp())
+}
 const stageFor = b => stateTools.stageTips[stateTools.readStage(state,b.id)]
 const translated = (text,zh) => stateTools.translationFor(text,zh) ? '<small class="translation">' + esc(zh) + '</small>' : ''
 function parentCue(p) {
   const c = p.coach
-  if (!c) return ''
-  return '<div class="parentCue">' + unitButton('how',c.how,'听中文讲法') + (c.scene ? '<b>' + esc(c.scene) + '</b>' : '') + esc(c.how) + '</div>'
+  if (!c?.how && !c?.scene) return ''
+  return '<div class="parentCue">' + unitButton('how',c.how,'听中文讲法') + (c.scene ? '<b>' + esc(c.scene) + '</b>' : '') + esc(c.how || '') + '</div>'
 }
 function rereadCue(p) {
   const stage = stateTools.readStage(state,book.id)
@@ -53,7 +46,7 @@ function lineAction(id,text,labelText = '',cl = 'chip') {
     '听示范 · ' + text, 'data-text="'+esc(text)+'"') : ''
 }
 // 图标和短句共用同一个按钮，练习是独立的操作。长段家长提示仍只点扬声器。
-function spokenPhrase(id, text, zh, learn = '', lineClass = '', zhId = id + 'Zh') {
+function spokenPhrase(id, text, zh, learn = '', lineClass = '') {
   const speech = (key, value, lang, cl, content) => {
     const active = speakId === key
     const name = '朗读' + (lang === 'zh-CN' ? '中文' : '英文') + '，' + value
@@ -62,11 +55,11 @@ function spokenPhrase(id, text, zh, learn = '', lineClass = '', zhId = id + 'Zh'
       'lang="' + lang + '" data-text="' + esc(value) + '" data-lang="' + lang + '" aria-pressed="' + active + '"')
   }
   const meaning = stateTools.translationFor(text, zh) ?
-    speech(zhId, zh, 'zh-CN', 'translation', esc(zh)) : ''
+    speech(id + 'Zh', zh, 'zh-CN', 'translation', esc(zh)) : ''
   const practiceButton = learn && stateTools.hasEnglish(text) ?
     btn(learn, '练习', 'phraseLearn', '练习，' + text) : ''
   return '<div class="phraseRow"><div>' +
-    speech(id, text, detectTextLang(text), lineClass, lineClass && learn ? english(text) : esc(text)) + meaning +
+    speech(id, text, detectTextLang(text), lineClass, esc(text)) + meaning +
     '</div>' + practiceButton + '</div>'
 }
 function cueCard(p) {
@@ -74,16 +67,9 @@ function cueCard(p) {
     esc(p.hint || p.coach?.how || '') + '</p>' + (p.vocab || []).slice(0,3).map((v,i) =>
       lineAction('cue'+i,v.word || v,v.word || v)).join(' ') + '</div>'
 }
-function guidedLines(p, reading = false, mode = currentHelp()) {
-  if (mode === 'cue') return cueCard(p)
-  const lineClass = reading ? 'readLineBtn' : 'lineBtn'
-  return '<div class="' + (reading ? 'readtext' : 'lines') + ' guidedLines">' +
-    stateTools.scriptLines(p.line?.trim() || (reading && p.original) || '').map((t,i) => {
-      const key = (reading ? 'rline' : 'wline') + i
-      const row = p.coach?.lines[i]
-      const show = mode === 'full' || mode === 'pair'
-      return spokenPhrase(key, t, show ? row?.zh : '', p.line?.trim() ? 'learn:' + i : 'learn:original' + i, lineClass, 'zh' + i)
-    }).join('') + '</div>'
+function guidedLines(p) {
+  if (currentHelp()==='cue') return cueCard(p)
+  return '<div class="lines">'+stateTools.scriptLines(p.line).map((t,i)=>scriptPair(t,i,p.coach?.lines[i]?.zh)).join('')+'</div>'
 }
 function pageInteraction(p,show=true) {
   if (!p.question) return ''
@@ -107,12 +93,13 @@ function toggleAnswer(target,key) {
   box.querySelectorAll('[data-reply]').forEach(el=>{el.hidden = close || el.dataset.reply !== key})
   if (!close) box.querySelector('.nextLine').scrollIntoView({block:'nearest'})
 }
-function bridgeBox(p, mode = currentHelp()) {
-  if (mode === 'cue' || (!p.bridge && !(p.hint && mode === 'full'))) return ''
+function bridgeBox(p, mode = currentHelp(), shown = p.coach?.how) {
+  const hint = mode === 'full' && p.hint !== shown ? p.hint : ''
+  if (mode === 'cue' || (!p.bridge && !hint)) return ''
   const bridge = p.bridge ? spokenPhrase('bridge', p.bridge, mode === 'plain' ? '' : p.coach?.bridgeZh, 'learn:bridge') : ''
   if (mode === 'plain') return bridge ? '<div class="bridge">'+bridge+'</div>' : ''
   return '<div class="hint turnCue"><h3>'+icon('Lightbulb',16)+(idx === book.pages.length-1 ? '读完以后' : '翻页前')+'</h3>' +
-    (p.hint && mode === 'full' ? '<div>'+esc(p.hint)+unitButton('hint',p.hint,'听家长提示')+'</div>':'') +
+    (hint ? '<div>'+esc(hint)+unitButton('hint',hint,'听家长提示')+'</div>':'') +
     bridge + '</div>'
 }
 function pageDetails(p) {

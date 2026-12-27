@@ -22,7 +22,9 @@ public/coach.css
 public/coach.js
 public/data.js
 public/guide.mjs
+public/illustrations.js
 public/index.html
+public/intonation.mjs
 public/practice.js
 public/samples.js
 public/speech.css
@@ -30,6 +32,8 @@ public/speech.js
 public/state.mjs
 public/storage.js
 public/style.css
+public/workbench.css
+public/workbench.js
 public/images/bear0.jpg
 public/images/bear1.jpg
 public/images/bear2.jpg
@@ -41,6 +45,9 @@ public/images/sock2.jpg
 public/images/sock3.jpg
 public/images/sock4.jpg
 public/images/sock5.jpg
+public/images/storybook.svg
+public/vendor/Bree-Serif-OFL.txt
+public/vendor/bree-serif-latin-400-normal.woff2
 public/vendor/PDFJS-LICENSE
 public/vendor/pdf.mjs
 public/vendor/pdf.worker.mjs

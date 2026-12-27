@@ -182,3 +182,28 @@ test('跟读保留重复单词和顺序、识别数字，静音不打分，有�
   assert.ok(r.audible)
   assert.match(r.tip,/1\.0 秒/)
 })
+
+test('空书库以小绵为默认孩子，已保存的姓名和正在用的档案保持不变', () => {
+  const fresh = normalizeState()
+  assert.equal(fresh.name, '小绵')
+  assert.equal(fresh.profiles[0].name, fresh.name)
+  assert.equal(normalizeState({ name:'小禾' }).name,'小禾')
+  const family = normalizeState({
+    profiles: [{ id:'p-default', name:'小禾' }, { id:'p-2', name:'豆豆' }],
+    activeProfile:'p-2',
+  })
+  assert.equal(family.name,'豆豆')
+  assert.equal(family.profiles[0].name,'小禾')
+})
+
+test('连续语速、语气和陪读画面能独立保存，忽略损坏的偏好并拒绝无效更新', () => {
+  const before = normalizeState()
+  const other = normalizeState({ ...before, readerLayout:'picture' })
+  const draft = normalizeState({ ...before, speed:1.03, intensity:25 })
+  const merged = applyChanges(other, changesBetween(before,draft))
+  assert.deepEqual([merged.speed,merged.intensity,merged.readerLayout],[1.03,25,'picture'])
+  for (const [key,value] of [['speed',0],['speed',1.51],['intensity',-5],['intensity',101],['readerLayout','other']]) {
+    assert.equal(normalizeState({[key]:value})[key], before[key])
+    assert.throws(() => applyChanges(before,[{path:[key],value}]), InvalidChange)
+  }
+})
