@@ -25,6 +25,10 @@ function practiceCards(b) {
     }
     add('bridge',v.bridge,c?.bridgeZh,v.hint || c?.how)
     add('original',v.original,c?.originalZh,'绘本原文')
+    if (!v.line?.trim() && v.original) {
+      const originals = stateTools.scriptLines(v.original)
+      if (originals.length > 1) originals.forEach((text,j) => add('original'+j,text,'','绘本原文'))
+    }
   })
   for (const [i,x] of (b.family?.life || []).entries()) {
     if (!stateTools.hasEnglish(x.phrase)) continue
@@ -50,19 +54,38 @@ function cardLocation(c) {
 function openPractice(kind,n=0) {
   stopSound()
   const favorites = kind === 'favorites'
+  if (n === 'original0' && stateTools.scriptLines(page().original).length === 1) n = 'original'
   const all = favorites ? [...state.favorites].reverse() : practiceCards(book)
   const i = all.findIndex(c => kind === 'learn' ? c.pageId === stateTools.pageId(book.pages[idx],idx) && c.slot === n :
     kind === 'life' ? c.lifeIndex === n : c.focus)
   if ((kind==='learn' || kind==='life') && i<0) return notice('这句已变更，请回到书页重新选择。')
   const focus = !favorites && kind === 'practice' && all.some(c=>c.focus)
-  practice = {all, cards:focus?all.filter(c=>c.focus):all, at:focus || favorites?0:Math.max(i,0), focus, favorites, recall:false}
+  const single = kind === 'learn' || kind === 'life'
+  const previous = favorites && panel === 'practice' ? practice : null
+  const cards = single ? [all[i]] : focus ? all.filter(c=>c.focus) : all
+  const guide = panel === 'outline' ? { top:$('.body')?.scrollTop || 0, action:kind === 'life' ? 'life:'+n : 'practice' } : null
+  practice = { all, cards, at:0, focus, favorites, single, previous, guide, recall:false }
   drawPractice()
+}
+function returnToGuide(guide) {
+  outline()
+  if ($('dialog .body')) $('dialog .body').scrollTop = guide.top
+  $('dialog [data-do="' + guide.action + '"]')?.focus({ preventScroll:true })
+}
+function backToPractice() {
+  const previous = practice?.previous
+  if (!previous) return
+  releaseRecording()
+  stopSound()
+  practice = previous
+  drawPractice()
+  $('[data-do="train:favorites"]')?.focus({ preventScroll:true })
 }
 function drawPractice() {
   const s = practice, c = s.cards[s.at]
-  const title = s.favorites ? '常用表达' : '家长预习'
+  const title = s.favorites ? '常用表达' : s.single ? '练习这句' : '家长预习'
   if (!c) {
-    popup('practice',title,'<p>'+(s.favorites?'点击英文句子旁的耳机，再点「收藏」就能放到这里。':'这本书还没有可练习的英文讲稿。')+'</p>')
+    popup('practice',title,'<p>'+(s.favorites?'点英文旁的「练习」，再点「收藏」就能放到这里。':'这本书还没有可练习的英文讲稿。')+'</p>')
     return
   }
   const {b,i} = cardLocation(c)
@@ -72,25 +95,25 @@ function drawPractice() {
   const rows = s.cards.map((v,n) => [n,(n+1)+' · '+(s.recall && v.zh?v.zh:v.text).slice(0,46)])
   const button = (id,t,cls='chip',disable=false) => btn('train:'+id,t,cls,'',disable?'disabled':'')
   const card = '<section class="training"><div class="row wrapRow">' +
-    (s.favorites ? '' : (s.all.some(c=>c.focus) ? button('focus',s.focus?'看全部句子':'只练重点'):'')+
+    (s.favorites ? '' : (!s.single && s.all.some(c=>c.focus) ? button('focus',s.focus?'看全部句子':'只练重点'):'')+
       button('favorites',icon('Heart',15)+'常用表达'))+'<div class="grow"></div>' +
     button('star',icon('Heart',16)+(marked?'已收藏':'收藏'),marked?'chip activeChip':'chip')+'</div>' +
     '<div class="practiceSource">'+esc(b?.name || c.bookName)+(i>=0?' · 第 '+(i+1)+' 页':c.pageId?' · 原页已移除':' · 生活表达') +
     (i>=0 ? button('source','回到书页','textLink'):'')+'</div>' +
     '<div class="practiceCard">'+(hidden?'<p class="targetPhrase">'+esc(c.zh)+'</p>'+button('reveal','看看英文','primary'):
-      '<p lang="'+detectTextLang(c.text)+'" class="targetPhrase">'+esc(c.text)+'</p>'+translated(c.text,c.zh) +
+      spokenPhrase('practiceplay',c.text,c.zh,'','targetPhrase') +
       (c.use?'<p class="parentCue">'+esc(c.use)+'</p>':'') +
       (c.easy && c.easy!==c.text ? '<div class="easyLine">也可以说 '+lineAction('easyPractice',c.easy,c.easy)+'</div>':''))+
-    '<div class="row wrapRow">'+button('play',icon('Volume2',16)+'听示范')+button('slow','慢速') +
+    '<div class="row wrapRow">'+(hidden ? button('play',icon('Volume2',16)+'听示范') : '')+button('slow',icon('Volume2',16)+'慢速听') +
     (c.zh ? button('recall',s.recall?'结束回忆':'看中文想英文'):'')+'</div></div>' +
     '<div class="practiceAudio">'+ (canRecord ? button('record','开始跟读','ghost')+
       '<small>最长 15 秒。仅在设备上处理，换句或关闭即丢弃录音。</small>':
       '<small>当前环境无法使用麦克风。可先听慢速示范，再到电脑端跟读。</small>')+
     '</div><div id="feedback" role="status" aria-live="polite"></div>' +
-    '<div class="row practiceNav">'+button('prev','上一句','ghost',!s.at)+
+    (s.single ? '' : '<div class="row practiceNav">'+button('prev','上一句','ghost',!s.at)+
     '<select id="cardPick" aria-label="选择练习句子">'+opt(rows,s.at)+'</select>'+
-    button('next','下一句','primary',s.at===s.cards.length-1)+'</div></section>'
-  popup('practice',title+' · '+(s.at+1)+' / '+s.cards.length,card)
+    button('next','下一句','primary',s.at===s.cards.length-1)+'</div>')+'</section>'
+  popup('practice',s.single ? title : title+' · '+(s.at+1)+' / '+s.cards.length,card)
   const picker = $('#cardPick')
   if (picker) picker.onchange=()=>selectCard(+picker.value)
 }
@@ -105,17 +128,18 @@ function selectCard(index) {
 function updatePracticeAudio() {
   const buttons = [
     ['play','听示范','停止示范',speakId === 'practiceplay'],
-    ['slow','慢速','停止',speakId === 'practiceslow'],
+    ['slow','慢速听','停止',speakId === 'practiceslow'],
     ['replay','回听录音','暂停回听',recording?.player?.paused === false],
   ]
   for (const [action,idleText,playingText,active] of buttons) {
     const b=$('[data-do="train:'+action+'"]')
     if (!b) continue
     b.setAttribute('aria-pressed', String(active))
-    b.innerHTML = (action==='slow' ? '' : icon(active?'Pause':'Volume2',16)) + (active ? playingText : idleText)
+    b.innerHTML = icon(active ? (action==='replay' ? 'Pause' : 'Stop') : 'Volume2',16) + (active ? playingText : idleText)
   }
 }
 async function trainingAction(action) {
+  if (action === 'back') return backToPractice()
   const s = practice, c = s?.cards[s.at]
   if (!c) return
   if (action === 'record') {
@@ -135,6 +159,14 @@ async function trainingAction(action) {
   if (action==='prev' || action==='next') return selectCard(s.at+(action==='next'?1:-1))
   if (recording?.busy) return notice('请先结束跟读，或切换到其他句子。')
   recording?.player?.pause()
+  if (action === 'meaning' && c.zh) {
+    const {b,i} = cardLocation(c)
+    // 收藏保留原句，改稿后按原句和译文同时匹配，避免误用同位置的新录音。
+    const lines = i < 0 ? [] : stateTools.scriptLines(page(i,b).line)
+    const row = i < 0 ? null : narrationPage(i,b,true,true).find(r =>
+      r.role.startsWith('zh') && r.text === c.zh && lines[+r.role.slice(2)] === c.text)
+    return speak('practiceplayZh',c.zh,'zh-CN',state.speed,{bookId:b?.id || '',unit:row?.unit})
+  }
   if (action === 'play' || action === 'slow') {
     const {b,i} = cardLocation(c)
     const role = Number.isInteger(c.slot) ? 'line'+c.slot : c.slot
@@ -150,6 +182,10 @@ async function trainingAction(action) {
     const {b,i}=cardLocation(c)
     if (!b || i<0) return notice('原书页已移除，仍可练习这句话。')
     closeModal(true)
+    if (b === book && (view === 'read' || (view === 'work' && idx === i))) {
+      if (idx !== i) go(i)
+      return
+    }
     book=b;tab=0;view='work';setPage(i);variant='A';render(true)
     return
   }
@@ -300,5 +336,7 @@ async function analyzeRecording(r) {
 }
 window.addEventListener('pagehide',releaseRecording)
 document.addEventListener('visibilitychange',()=>{
-  if (document.hidden && recording?.busy) recordError('已暂停录音，回来后可以重新开始。')
+  if (!document.hidden) return
+  if (recording?.busy) recordError('跟读已中断，返回后可以重新录制。')
+  else recording?.player?.pause()
 })

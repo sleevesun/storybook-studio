@@ -43,7 +43,6 @@ const params = new URLSearchParams(location.search),
 
 const examples = structuredClone(books)
 let state = null
-const syncProfiles = () => stateTools.syncProfiles(state)
 const positionOf = (b) => stateTools.position(b, state.pos[b.id])
 
 const age = () =>
@@ -61,12 +60,17 @@ let view = params.get('view') === 'library' ? 'library' : 'work',
   audioUrl = '',
   ttsAbort = null,
   autoReadTimer = null,
+  continuous = false,
+  readerOrigin = null,
   panel = '',
   modalDirty = false,
   lastEdit = null,
   readMore = '',
   zoom = 1,
   draft = null,
+  profileDraft = null,
+  initialFields = '',
+  returnFromEdit = null,
   manageDraft = null,
   fileTargetMode = 'upload',
   pendingFiles = 0
@@ -125,13 +129,14 @@ function renderHeader() {
 
 function titlebar() {
   const hasResume = hasProgress(book) && !unsaved.has(book.id)
+  const sample = !book.custom && state.pos[book.id] == null
   return `<section class="bar"><div class="nameRow">${ib('library', 'ArrowLeft', '返回绘本馆', 21, 'back')}<h1 title="${esc(book.name)}">${esc(book.name)}</h1>
- <span class="saved">${icon(savedLabel() === '已保存' ? 'CircleCheck' : 'Info', 15)}${savedLabel()}</span></div>${layoutPicker()}<div class="row actions">
+ ${sample ? '<span class="sampleLabel">示例绘本</span>' : ''}<span class="saved">${icon(savedLabel() === '已保存' ? 'CircleCheck' : 'Info', 15)}${savedLabel()}</span></div>${layoutPicker()}<div class="row actions">
  ${provider.isLocal && book.custom ? btn('manage:' + books.indexOf(book), icon('Layers', 17) + '<span>书页</span>', 'ghost manageBtn', '管理书页（排序、删页、补页、设封面）') : ''}
  ${provider.isLocal ? btn('plan:' + books.indexOf(book), icon('Sparkles', 17) + '<span>' + (hasResume ? '续跑备课' : '整本备课') + '</span>', 'ghost prepareBtn', '整本备课') : ''}
- ${provider.isLocal ? btn('bookaudio',icon('Volume2',17)+'<span>整本语音</span>', 'ghost bookAudioBtn','整本语音') : ''}
- ${btn('practice', icon('Headphones',17)+'<span>家长预习</span>','ghost','家长预习')}
- ${btn('outline', icon('BookOpenText', 18) + '<span>全书导读</span>', 'ghost', '全书导读')}
+ ${provider.isLocal ? btn('bookaudio',icon('FileAudio',17)+'<span>生成音频</span>', 'ghost bookAudioBtn','提前生成整本音频') : ''}
+ ${btn('practice', icon('BookOpenText',17)+'<span><span class="wideOnly">家长</span>预习</span>','ghost','家长预习')}
+ ${btn('outline', icon('LibraryBig', 18) + '<span><span class="wideOnly">全书</span>导读</span>', 'ghost', '全书导读')}
  ${btn('read', icon('Play', 16) + '开始陪读', 'primary start')}</div></section>`
 }
 
@@ -163,13 +168,13 @@ function stage() {
 const tabs = ['本页讲稿', '画面细节', '亲子互动', '我的笔记']
 
 const playBtn = (id, labelText = '', cl = '') => {
-  const active = speakId === id
+  const active = speakId === id && !continuous
   const title = active
     ? '停止朗读'
     : '朗读' + (id === 'original' ? '原文' : id === 'all' ? '本页讲稿' : '这句话')
   return btn(
     'speak:' + id,
-    icon(active ? 'Pause' : 'Volume2', 18) +
+    icon(active ? 'Stop' : 'Volume2', 18) +
       (labelText ? '<span data-lbl="' + esc(labelText) + '">' + (active ? '停止' : labelText) + '</span>' : ''),
     'listen ' + cl + (active ? ' playing' : ''),
     title,
@@ -207,7 +212,10 @@ function renderVocab(vocab) {
       const ph = v?.phonetic ? `<span class="phonetic">${esc(v.phonetic)}</span>` : ''
       const mean = v?.meaning ? `<span class="meaning">${esc(v.meaning)}</span>` : ''
       if (!w) return ''
-      return `<button type="button" class="vocabPill${speakId === 'vocab' + i ? ' playing' : ''}" data-do="speakline:vocab${i}" data-text="${esc(w)}" title="点按听发音"><b>${esc(w)}</b>${ph}${mean}</button>`
+      const active = speakId === 'vocab' + i
+      const name = '朗读' + (detectTextLang(w) === 'zh-CN' ? '中文' : '英文') + '，' + w
+      return btn('speakline:vocab' + i, icon(active ? 'Stop' : 'Volume2', 15) + '<b>' + esc(w) + '</b>' + ph + mean,
+        'vocabPill' + (active ? ' playing' : ''), name, 'data-text="' + esc(w) + '" aria-pressed="' + active + '"')
     })
     .join('')}</div></div>`
 }
@@ -235,17 +243,17 @@ function content(p) {
   const blank = !p.line.trim(), mode = currentHelp()
   const title = p.teachLang === 'zh' ? '亲子讲稿' : p.teachLang === 'bilingual' ? '双语讲稿' : '英文讲稿'
   const orig = !p.original && (p.generated || book.lang === '无字') ? '' :
-    '<details class="sourceText"><summary>绘本原文</summary><div class="questionRow"><div><p>' + esc(p.original || '还没有填写原文') +
-    '</p>' + translated(p.original,p.coach?.originalZh) + '</div>' + (p.original ? phraseActions('original',p.original):'') + '</div></details>'
+    '<details class="sourceText"><summary>绘本原文</summary>' +
+    (p.original ? spokenPhrase('original',p.original,p.coach?.originalZh,'learn:original') : '<p>还没有填写原文</p>') + '</details>'
   const body = blank ? '<div class="empty"><p>' + (provider.isLocal ? '可以生成整本讲稿，或先手写这一页。' : '请在电脑上打开这本书，点「整本备课」。也可以在这里先手写这一页。') + '</p>' +
     (provider.isLocal ? primary('plan:'+books.indexOf(book),'整本备课','Sparkles'):'') +
-    (provider.isLocal ? btn('clientPage', '用客户端讲本页', 'chip') : '') +
+    (provider.isLocal ? btn('clientPage', '用其他 AI 帮我写', 'chip') : '') +
     btn('edit','手写本页','chip') + '</div>' :
     (mode==='full' ? parentCue(p):'') + guidedLines(p) +
     (['full','pair'].includes(mode) && p.question ? '<details class="inlineTalk"><summary>邀请孩子参与</summary>'+pageInteraction(p)+'</details>' : '') +
     bridgeBox(p) + (mode==='full' || mode==='pair' ? renderVocab(p.vocab):'')
   return '<div class="script"><div class="row scriptHead"><h2>'+icon('Sparkles',17)+title+'</h2><div class="grow"></div>' +
-    (blank?'':helpSelect(p)+playBtn('all')) + ib('edit','SquarePen','编辑本页讲稿、细节与互动',18,'edit') +
+    (blank?'':helpSelect(p)+playBtn('all','读本页')) + ib('edit','SquarePen','编辑本页讲稿、细节与互动',18,'edit') +
     '</div>' + (!blank && stateTools.needsSupport(p) ? assistButton(book,idx):'') + body + '</div>' + orig
 }
 
@@ -260,7 +268,7 @@ function toolbox() {
        btn('easy', page().lvl === 0 ? '改难一点' : '改简单点', 'chip', '打开 AI 改写并预填难度调整') +
        btn('fun', '更生动', 'chip', '打开 AI 改写并预填拟声与动作要求') +
        btn('ask', '加互动', 'chip', '打开 AI 改写并预填互动问题')
-     : '<small class="sub">点按任意一句即可跟读</small>'
+     : '<small class="sub">点句子听发音</small>'
  }
  ${ib('copy', 'Copy', '复制本页讲稿', 17, 'copy')}</div>`
 }
@@ -274,10 +282,10 @@ function panelUI() {
           name + (i === 3 && edit().note ? '<i></i>' : ''),
           tab === i ? 'active' : '',
           '',
-          `role="tab" aria-selected="${tab === i}"`,
+          `role="tab" id="sheetTab${i}" aria-controls="current" aria-selected="${tab === i}" tabindex="${tab === i ? 0 : -1}"`,
         ),
     )
-    .join('')}</div><div class="panelBody fade" id="current" role="tabpanel">${content(page())}</div>${tab === 0 ? toolbox() : ''}</section>`
+    .join('')}</div><div class="panelBody fade" id="current" role="tabpanel" aria-labelledby="sheetTab${tab}">${content(page())}</div>${tab === 0 ? toolbox() : ''}</section>`
 }
 
 function VariantA() {
@@ -330,7 +338,7 @@ function library() {
   const totalReads = (state.history || []).length
   return `<section class="bar"><h1>我的绘本馆</h1><div class="row actions">
   ${btn('favorites', icon('Heart',17)+'<span>常用表达</span>','ghost','常用表达')}
-  ${btn('history', icon('Calendar', 17) + '<span>共读记录' + (totalReads ? ' (' + totalReads + ')' : '') + '</span>', 'ghost', '查看共读打卡记录')}
+  ${btn('history', icon('Calendar', 17) + '<span><span class="wideOnly">查看</span>共读记录' + (totalReads ? '<span class="wideOnly"> (' + totalReads + ')</span>' : '') + '</span>', 'ghost', '查看共读记录')}
   ${provider.isLocal ? primary('upload', '添加绘本', 'Plus') : ''}
   </div></section>
   <div class="grid shelves">${books
@@ -355,9 +363,10 @@ function library() {
           <small>${esc(b.lang)}绘本 · ${b.pages.length} 页 · ${statusText}</small>
           <div class="shelfActions">
             ${btn('book:' + i, provider.isLocal ? '打开备课' : '查看讲稿', 'chip')}
+            ${positionOf(b) > 0 ? btn('restart:' + i, '从头读', 'chip') : ''}
             ${btn('readbook:' + i, icon('Play', 13) + '陪读', 'chip accentChip')}
             <div class="grow"></div>
-            ${btn('export:' + i, icon('Printer', 15), 'iconbtn', '导出 / 打印小抄')}
+            ${btn('export:' + i, provider.isLocal ? icon('Printer',15) : '导出', provider.isLocal ? 'iconbtn' : 'chip exportBtn', '导出或打印讲稿')}
             ${provider.isLocal && b.custom ? ib('editmeta:' + i, 'SquarePen', '编辑书名、语言和封面', 16) : ''}
             ${provider.isLocal && b.custom ? ib('delbook:' + i, 'Trash2', '删除这本绘本', 16, 'dangerIcon') : ''}
           </div>
@@ -367,30 +376,46 @@ function library() {
     .join('')}${provider.isLocal ? btn('upload', icon('ImagePlus', 32) + '<span>添加图片或 PDF</span>', 'add') : ''}</div>`
 }
 
+function hasScript(p) {
+  return !!(p.line?.trim() || p.original?.trim())
+}
+
+function emptyReadingPage() {
+  const next = book.pages.findIndex((_, i) => i > idx && hasScript(page(i)))
+  return '<div class="pictureOnly"><h2>看图讲故事</h2><p>第 ' + (idx + 1) + ' 页还没有讲稿。' +
+    (provider.isLocal ? '可以直接翻页，也可以先把这页写好。' : '可以继续翻页，或在电脑上补充讲稿。') +
+    '</p><div class="row wrapRow">' +
+    (provider.isLocal ? primary('edit', '手写本页', 'SquarePen') + btn('plan:' + books.indexOf(book), '生成整本讲稿', 'chip') : '') +
+    (next >= 0 ? btn('continueat:' + next, '从第 ' + (next + 1) + ' 页继续朗读', 'chip') : '') +
+    '</div></div>'
+}
+
 function reader() {
   const a = arrows(), p = page(), mode = currentHelp()
   const full = mode === 'full', pair = mode === 'pair' || full
-  const allowOriginal = p.original && pair
+  const allowOriginal = p.original && p.line.trim() && pair
+  const readable = hasScript(p)
   const extra = (id,text) => btn('extra:'+id,text+icon(readMore===id?'Minus':'Plus',14),'chip','','aria-expanded="'+(readMore===id)+'"')
   const items = (pair && p.question ? extra('ask','亲子互动'):'') + (pair && p.vocab?.length ? extra('vocab','重点词句'):'') +
     (pair && p.details?.length ? extra('detail','画面细节'):'')
   const extraContent = readMore === 'ask' && pair ? pageInteraction(p) :
     readMore === 'vocab' && pair ? renderVocab(p.vocab) : readMore === 'detail' && pair ? pageDetails(p):''
   return '<div class="reader" style="--scale:'+state.font+'"><div class="readbar">'+
-    btn('exit',icon('ChevronLeft')+'<span>退出陪读</span>','readExit','退出陪读')+'<b>'+esc(book.name)+'</b><div class="row">'+
+    btn('exit',icon('ChevronLeft')+'<span>退出陪读</span>','readExit','退出陪读')+'<b>'+esc(book.name)+'</b><span class="readPosition">'+(idx+1)+' / '+book.pages.length+'</span><div class="row">'+
     (allowOriginal ? btn('toggleorig',icon('BookOpen',17)+'<span>原文</span>','chip compactChip'+(state.showOriginal?' activeChip':''),'显示或隐藏原文','aria-pressed="'+state.showOriginal+'"'):'')+
-    btn('autoread',icon('SkipForward',16)+'<span>连读</span>','chip compactChip'+(state.autoRead?' activeChip':''),'自动连读翻页','aria-pressed="'+state.autoRead+'"')+
-    ib('size','ALargeSmall','调整字号',21)+helpSelect(p)+playBtn('all')+'</div></div>'+
+    ib('size','ALargeSmall','调整字号',21)+(readable ? helpSelect(p) : '')+'</div></div>'+
     '<main data-swipe><div class="readpic">'+btn('zoom',art(book,idx),'expand','放大书页')+'</div><article>'+
     (full ? rereadCue(p) + parentCue(p):'') +
-    (allowOriginal && state.showOriginal ? '<div class="readOriginal"><small>绘本原文</small><p>'+esc(p.original)+'</p>'+translated(p.original,p.coach?.originalZh)+'</div>':'')+
-    (!provider.isLocal && !p.line.trim() && !p.original?.trim()
-      ? '<p class="companionHelp">这页还没有讲稿。可以先看图讲故事，也可以在电脑上打开这本书，点「整本备课」。</p>'
-      : guidedLines(p,true)) + (items?'<div class="row wrapRow">'+items+'</div>':'') +
+    (allowOriginal && state.showOriginal ? '<div class="readOriginal"><small>绘本原文</small>'+
+      spokenPhrase('original',p.original,p.coach?.originalZh,'learn:original')+'</div>':'')+
+    (readable ? guidedLines(p,true) : emptyReadingPage()) + (items?'<div class="row wrapRow">'+items+'</div>':'') +
     (extraContent?'<div class="more">'+extraContent+'</div>':'') + bridgeBox(p,mode) +
     (full && p.note ? '<p class="mynote">'+esc(p.note)+'</p>':'') +
-    '</article></main><footer>'+a[0]+'<span>'+(idx+1)+' / '+book.pages.length+'</span>' +
-    (idx<book.pages.length-1 ? a[1]:btn('finish','读完了 · 打卡','primary'))+'</footer></div>'
+    '</article></main><footer>'+a[0]+
+    (readable ? '<div class="row readControls">'+playBtn('all','读本页')+
+      btn('autoread',icon(continuous?'Stop':'Play',16)+'<span>'+(continuous?'停止':'连读')+'</span>',
+        'chip'+(continuous?' playing':''),continuous?'停止连续朗读':'连续朗读并自动翻页','aria-pressed="'+continuous+'"')+'</div>' : '')+
+    (idx<book.pages.length-1 ? a[1]:btn('finish','打卡','primary','读完了，完成打卡'))+'</footer></div>'
 }
 
 function render(reset = false) {
@@ -432,6 +457,7 @@ function switchLayout(v) {
 }
 
 function stopSound() {
+  continuous = false
   if (autoReadTimer) {
     clearTimeout(autoReadTimer)
     autoReadTimer = null
@@ -462,7 +488,7 @@ function stopSound() {
 function updatePlay() {
   document.querySelectorAll('[data-do^="speak:"]').forEach((b) => {
     const id = b.dataset.do.slice(6)
-    const active = speakId === id
+    const active = speakId === id && !continuous
     b.classList.toggle('playing', active)
     b.setAttribute('aria-pressed', String(active))
     b.setAttribute(
@@ -471,17 +497,31 @@ function updatePlay() {
     )
     b.title = b.getAttribute('aria-label')
     const svg = b.querySelector('svg')
-    if (svg) svg.innerHTML = glyphs[active ? 'Pause' : 'Volume2'] || ''
+    if (svg) svg.innerHTML = glyphs[active ? 'Stop' : 'Volume2'] || ''
     const sp = b.querySelector('span[data-lbl]')
     if (sp) sp.textContent = active ? '停止' : sp.dataset.lbl
   })
+  const next = $('[data-do="autoread"]')
+  if (next) {
+    next.classList.toggle('playing', continuous)
+    next.setAttribute('aria-pressed', String(continuous))
+    next.title = continuous ? '停止连续朗读' : '连续朗读并自动翻页'
+    next.setAttribute('aria-label', next.title)
+    next.querySelector('svg').innerHTML = glyphs[continuous ? 'Stop' : 'Play']
+    next.querySelector('span').textContent = continuous ? '停止' : '连读'
+  }
   document.querySelectorAll('[data-do^="speakline:"]').forEach((b) => {
     const id = b.dataset.do.slice(10)
     b.classList.toggle('speakingLine', speakId === id)
     b.classList.toggle('playing', speakId === id)
     b.setAttribute('aria-pressed',String(speakId === id))
+    if (b.title) {
+      b.dataset.idleTitle ??= b.title
+      b.title = speakId === id ? '停止朗读，' + b.dataset.text : b.dataset.idleTitle
+      b.setAttribute('aria-label', b.title)
+    }
     const svg = b.querySelector('svg')
-    if (svg) svg.innerHTML = glyphs[speakId === id ? 'Pause' : 'Volume2'] || ''
+    if (svg) svg.innerHTML = glyphs[speakId === id ? 'Stop' : 'Volume2'] || ''
   })
   if (panel === 'practice') updatePracticeAudio()
   if (panel === 'bookAudio') updateBookPlay()
@@ -495,27 +535,35 @@ function detectTextLang(text, fallback = 'en-US') {
   return fallback
 }
 
+function readContinuously() {
+  return speak('all', null, null, state.speed, { continuous:true })
+}
+
 function onSpeechComplete(finishedId) {
-  const shouldAutoNext =
-    finishedId === 'all' && view === 'read' && state.autoRead && idx < book.pages.length - 1
+  continuous = continuous && finishedId === 'all' && view === 'read' && idx < book.pages.length - 1
   speakId = ''
   utter = null
   audioEl = null
   updatePlay()
-  if (shouldAutoNext) {
-    autoReadTimer = setTimeout(() => {
-      autoReadTimer = null
-      if (view === 'read' && state.autoRead && idx < book.pages.length - 1) {
-        go(idx + 1)
-        speak('all')
-      }
-    }, 1050)
-  }
+  if (!continuous) return
+  autoReadTimer = setTimeout(() => {
+    autoReadTimer = null
+    if (!continuous || view !== 'read' || modal.open) return stopSound()
+    go(idx + 1)
+    if (hasScript(page())) readContinuously()
+    else $('.pictureOnly')?.scrollIntoView({ block: 'nearest' })
+  }, 1050)
 }
 
-function closeModal(force = false) {
+function hideDiscard() {
+  const warning = $('#discardConfirm')
+  if (warning) warning.hidden = true
+}
+
+function closeModal(force = false, sample = null) {
   if (!force) {
     if ($('#dialogform')?.inert || switchingShelf) return notice('正在保存，请稍候。')
+    if (panel === 'practice' && practice?.previous) return backToPractice()
     if (panel === 'progress' && job) {
       // 绝不因误点遮罩或 Esc 中止正在进行的生成！改为提示或后台收起
       const bar = $('#cancelJobConfirm')
@@ -525,19 +573,29 @@ function closeModal(force = false) {
       }
       return
     }
-    const needsConfirm =
-      (panel === 'upload' && (draft?.pages?.length || pendingFiles)) ||
-      (['edit', 'manage', 'clientPage'].includes(panel) && modalDirty)
+    const needsConfirm = modalDirty || (panel === 'upload' && (draft?.pages?.length || pendingFiles))
     if (needsConfirm) {
       const warn = $('#discardConfirm')
       if (warn) {
+        if ($('#removeChild')) $('#removeChild').hidden = true
+        warn.querySelector('span').textContent = sample ?
+          '放弃当前导入内容，打开《' + sample.name + '》？' : panel === 'settings' ?
+            '放弃未应用的朗读服务设置？已保存的语速和外观会保留。' : '当前有未保存内容，确定要放弃吗？'
+        const discard = warn.querySelector('[data-do^="forceclose"]')
+        discard.dataset.do = sample ? 'forceclose:' + books.indexOf(sample) : 'forceclose'
+        discard.textContent = sample ? '放弃并打开' : '确认放弃'
         warn.hidden = false
         warn.scrollIntoView({ block: 'nearest' })
+        warn.querySelector('[data-do="keepediting"]')?.focus({ preventScroll: true })
         return
       }
     }
   }
-  const restore = force ? null : panel === 'settings' ? returnToPrep : panel === 'clientPage' ? clientDraft?.restore : null
+  const restore = force ? null : panel === 'settings' ? returnToPrep :
+    panel === 'clientPage' ? clientDraft?.restore : panel === 'edit' ? returnFromEdit :
+    panel === 'preview' ? preview?.restore :
+    panel === 'practice' && practice?.guide ? returnToGuide.bind(null, practice.guide) : null
+  if (panel === 'edit') returnFromEdit = null
   if (panel === 'clientPage') endClientPage()
   if (panel === 'practice') endPractice()
   if (panel === 'settings') {
@@ -556,6 +614,7 @@ function closeModal(force = false) {
     refreshJobBadge()
   }
   if (panel === 'zoom') zoom = 1
+  if (panel === 'profile') profileDraft = null
   if (panel === 'upload') {
     draft?.pages.forEach((p) => {
       if (p.src?.startsWith('blob:')) URL.revokeObjectURL(p.src)
@@ -585,8 +644,16 @@ function popup(type, title, body, ok, wide = false) {
   modalDirty = false
   modal.className = wide ? 'wide' : ''
   modal.setAttribute('aria-labelledby', 'modalTitle')
-  modal.innerHTML = `<form id="dialogform"><div class="modalhd"><h2 id="modalTitle">${esc(title)}</h2>${ib('close', 'X', '关闭')}</div><div class="body">${body}<div id="discardConfirm" class="confirmBar" hidden><span>当前有未保存内容，确定要放弃吗？</span><div class="row">${btn('keepediting', '继续编辑', 'chip')}${btn('forceclose', '确认放弃', 'primary compactBtn')}</div></div></div>${ok ? '<div class="modalft">' + btn('close', '取消', 'ghost') + '<button type="submit" class="primary">' + ok + '</button></div>' : ''}</form>`
+  const dismiss = type === 'practice' && practice?.previous
+    ? btn('train:back', icon('ChevronLeft',15) + (practice.previous.single ? '返回练习' : '返回预习'), 'chip')
+    : type === 'practice' && practice?.guide
+      ? btn('close', icon('ChevronLeft',15) + '返回导读', 'chip')
+      : ib('close', 'X', '关闭')
+  modal.innerHTML = `<form id="dialogform"><div class="modalhd"><h2 id="modalTitle">${esc(title)}</h2>${dismiss}</div><div class="body">${body}<div id="discardConfirm" class="confirmBar" hidden><span>当前有未保存内容，确定要放弃吗？</span><div class="row">${btn('keepediting', '继续编辑', 'chip')}${btn('forceclose', '确认放弃', 'primary compactBtn')}</div></div></div>${ok ? '<div class="modalft">' + btn('close', '取消', 'ghost') + '<button type="submit" class="primary">' + ok + '</button></div>' : ''}</form>`
   if (!modal.open) modal.showModal()
+  const form = $('#dialogform')
+  initialFields = form && ['upload', 'editmeta', 'finish', 'edit', 'clientPage'].includes(type)
+    ? JSON.stringify([...new FormData(form)]) : ''
   clearTimeout(prepLimitTimer)
   const limit = $('#prepLimit')
   if (limit) {
@@ -602,18 +669,35 @@ function popup(type, title, body, ok, wide = false) {
   }
 }
 
+function profileValues() {
+  const { profiles, activeProfile, parentLevel } = state
+  return { profiles, activeProfile, parentLevel }
+}
+
+function updateProfileDraft(fields) {
+  const child = profileDraft.profiles.find(p => p.id === profileDraft.activeProfile)
+  Object.assign(child, {
+    name: fields.name.trim(), age: +fields.age, months: +fields.months,
+    level: +fields.level, reply: +fields.reply,
+  })
+  if (fields.parentLevel != null) profileDraft.parentLevel = +fields.parentLevel
+  modalDirty = JSON.stringify(profileDraft) !== JSON.stringify(profileValues())
+}
+
 function profile() {
-  syncProfiles()
-  const active = state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0]
+  profileDraft ??= structuredClone(profileValues())
+  const { profiles, activeProfile, parentLevel } = profileDraft
+  const active = profiles.find(p => p.id === activeProfile)
   const chips =
     '<div class="profileStrip">' +
-    state.profiles
+    profiles
       .map((p) =>
         btn(
           'pickprofile:' + p.id,
           esc(p.name) + ' · ' + p.age + '岁',
           'chip' + (p.id === active.id ? ' activeChip' : ''),
           '切换到 ' + p.name,
+          'aria-pressed="' + (p.id === active.id) + '"',
         ),
       )
       .join('') +
@@ -622,18 +706,15 @@ function profile() {
   popup(
     'profile',
     '家庭档案',
-    '<h3>家长英语</h3>' + parentSelect() + '<h3>孩子的听说能力</h3>' + chips +
+    '<h3>家长英语</h3>' + parentSelect(parentLevel) + '<h3>孩子的听说能力</h3>' + chips +
       label('昵称', '<input name="name" maxlength="8" required value="' + esc(active.name) + '">') +
-      label(
-        '年龄',
-        `<div class="row"><select name="age">${opt(
+      `<div class="field" role="group" aria-label="孩子年龄"><span>年龄</span><div class="row"><select name="age" aria-label="年龄（岁）">${opt(
           Array.from({ length: 13 }, (_, i) => [i, i + ' 岁']),
           active.age,
-        )}</select><select name="months">${opt(
+        )}</select><select name="months" aria-label="年龄（月）">${opt(
           Array.from({ length: 12 }, (_, i) => [i, i + ' 个月']),
           active.months,
-        )}</select></div>`,
-      ) +
+        )}</select></div></div>` +
       label(
         '现在能听懂什么？',
         '<select name="level">' +
@@ -660,14 +741,17 @@ function profile() {
           ) +
           '</select>',
       ) +
-      '<div class="row wrapRow"><p class="sub grow">生成时会按所选孩子的年龄和听说水平调整。</p>' +
-      (state.profiles.length > 1 ? btn('delprofile:' + active.id, '删除此档案', 'chip dangerChip') : '') +
-      '</div>',
+      '<div class="row wrapRow"><p class="sub grow">保存后，备课会使用当前选中的孩子档案。</p>' +
+      (profiles.length > 1 ? btn('delprofile', '移除此档案', 'chip dangerChip') : '') +
+      '</div><div class="confirmBar" id="removeChild" hidden><span>保存时移除「' + esc(active.name) + '」的档案？共读记录会保留。</span>' +
+      '<div class="row">' + btn('keepchild','保留','chip') + btn('removechild','确认移除','chip dangerChip') + '</div></div>',
     '保存档案',
   )
+  modalDirty = JSON.stringify(profileDraft) !== JSON.stringify(profileValues())
 }
 
-function editPage() {
+function editPage(restore = null) {
+  returnFromEdit = restore
   const p = page()
   const detailsText = (p.details || []).map(([zh, en]) => `${zh} | ${en}`).join('\n')
   popup(
@@ -808,7 +892,7 @@ function prepPlan(i) {
    .join('')}</div>
  ${label('补充要求（选填）', '<textarea maxlength="400" rows="2" name="preference" placeholder="比如，重点讲角色的心情，多用重复句。">' + esc(pre.preference) + '</textarea>')}
  ${scopeHint({ showLimit: false })}<p class="sub">每批完成后自动保存进度。手动编辑与笔记会保留。</p>`,
-    canPrepare() ? (resumeReady ? '重新生成 ' : '生成 ') + b.pages.length + ' 页讲稿' : '选择备课助手',
+    canPrepare() ? (resumeReady ? '重新生成 ' : '生成 ') + b.pages.length + ' 页讲稿' : '下一步，选择助手',
   )
 }
 
@@ -822,7 +906,7 @@ function editBookMeta(i) {
     ${label('书名', '<input name="name" maxlength="60" required value="' + esc(b.name) + '">')}
     ${label('原文语言', '<select name="lang">' + opt([['中文', '中文'], ['英文', '英文'], ['无字', '无字']], b.lang || '中文') + '</select>')}
     ${label('封面页', '<select name="cover">' + opt(b.pages.map((p, pi) => [pi, `第 ${pi + 1} 页 · ${page(pi, b).title}`]), b.cover || 0) + '</select>')}
-    <p class="sub">修改书名、原文语言或封面会立即保存到本地书库，所有设备同步生效。</p>`,
+    <p class="sub">保存后，书名、原文语言和封面会同步到其他设备。</p>`,
     '保存信息',
   )
 }
@@ -899,8 +983,8 @@ function exportBookModal(i) {
     '导出 / 打印共读小抄',
     `<div class="summary prepare">${art(b, b.cover)}<div><h3>${esc(b.name)}</h3><small>${b.pages.length} 页 · 含全书导读、逐页讲稿、生词、细节、互动与笔记</small></div></div>
     <div class="exportActions">
-      ${btn('printbook:' + i, icon('Printer', 18) + '<span>打印 / 另存为 PDF</span>', 'primary')}
-      ${btn('downloadmd:' + i, icon('Download', 18) + '<span>下载 Markdown 文档</span>', 'ghost')}
+      ${btn('printbook:' + i, icon('Printer', 18) + '<span>打印或存成 PDF</span>', 'primary')}
+      ${btn('downloadmd:' + i, icon('Download', 18) + '<span>下载可编辑讲稿（Markdown）</span>', 'ghost')}
     </div>`,
     null,
   )
@@ -913,7 +997,7 @@ function finishBookModal() {
     `<div class="summary prepare">${art(book, book.cover)}<div><h3>${esc(book.name)}</h3><small>与 ${esc(state.name)} 完成了全部 ${book.pages.length} 页共读</small></div></div>
     ${familyBlock(book,true,false)}
     ${label('留一句共读小记（选填）', '<textarea name="memo" rows="2" maxlength="200" placeholder="比如：超喜欢泡泡澡那页，自己跟读了 Never mind！"></textarea>')}
-    <p class="sub">保存后会记入「共读记录」，下次打开默认从第 1 页开始。</p>`,
+    <p class="sub">打卡后可在绘本馆查看共读记录，下次从第 1 页开始。</p>`,
     '完成打卡',
   )
 }
@@ -929,7 +1013,7 @@ function historyModal() {
           </div>`,
         )
         .join('')}</div>`
-    : '<div class="empty">' + icon('Calendar', 32) + '<p>还没有共读打卡记录。在「陪读模式」翻到最后一页点击「读完了 · 打卡」即可自动记录。</p></div>'
+    : '<div class="empty">' + icon('Calendar', 32) + '<p>还没有共读打卡记录。陪读到最后一页，点「打卡」并确认即可记录。</p></div>'
   popup('history', '共读记录（累计 ' + list.length + ' 次）', body, null, true)
 }
 
@@ -941,16 +1025,16 @@ function upload() {
     '添加绘本',
     `<div class="uploadBox">${btn('files', icon('Images', 23) + '选择图片或 PDF', 'ghost')}<small>支持多张书页或整本 PDF，也可直接拖入（最多 64 页）</small></div>
  <div id="importProgress" role="status" aria-live="polite" class="importNote" hidden></div>
- <div id="sampleChoice"><h3>或选择示例书</h3><div class="row">${books
-   .slice(0, 2)
-   .map((b, i) =>
+ <div id="sampleChoice"><h3>打开书架上的示例绘本</h3><div class="row">${books
+   .filter(b => !b.custom)
+   .map(b =>
      btn(
-       'plan:' + i,
+       'sample:' + books.indexOf(b),
        art(b, b.cover) +
          '<span>' +
-         b.name +
-         '<small>' +
-         b.lang +
+         esc(b.name) +
+         '<small>打开示例 · ' +
+         esc(b.lang) +
          ' · ' +
          b.pages.length +
          ' 页</small></span>' +
@@ -1057,6 +1141,7 @@ async function pdfPages(file, maxRemaining, onProgress) {
 
 async function importFiles(files) {
   if ($('#dialogform')?.inert) return notice('正在保存，请稍候。')
+  hideDiscard()
   const isManage = fileTargetMode === 'manage'
   const target = isManage ? manageDraft : draft
   if (!target) return
@@ -1072,6 +1157,7 @@ async function importFiles(files) {
     const guess = guessBookMeta(files[0].name)
     if (guess?.name) $('#uploadName').value = guess.name
     if (guess?.lang && $('#uploadLang')) $('#uploadLang').value = guess.lang
+    markFormChanges({ target:$('#uploadName') })
   }
 
   pendingFiles++
@@ -1152,9 +1238,29 @@ modal.ondrop = (e) => {
   if (panel === 'upload' || panel === 'manage') importFiles(Array.from(e.dataTransfer.files))
 }
 
-modal.addEventListener('input', () => {
-  if (['edit', 'manage', 'clientPage'].includes(panel)) modalDirty = true
-})
+function markFormChanges(e) {
+  const form = e.target.form
+  if (!form) return
+  // Esc 将焦点移到确认条时，文本框失焦会再发一次 change，不能因此收回确认。
+  if (e.type === 'input') hideDiscard()
+  if (panel === 'profile') {
+    const fields = Object.fromEntries(new FormData(form))
+    updateProfileDraft(fields)
+    const name = fields.name.trim() || '未命名'
+    const chip = form.querySelector('.profileStrip [aria-pressed="true"]')
+    if (chip) {
+      chip.textContent = name + ' · ' + fields.age + '岁'
+      chip.title = '切换到 ' + name
+      chip.setAttribute('aria-label', chip.title)
+    }
+    $('#removeChild span').textContent = '保存时移除「' + name + '」的档案？共读记录会保留。'
+    $('#removeChild').hidden = true
+  } else if (initialFields) {
+    modalDirty = JSON.stringify([...new FormData(form)]) !== initialFields
+  } else if (panel === 'manage') modalDirty = true
+}
+modal.addEventListener('input', markFormChanges)
+modal.addEventListener('change', markFormChanges)
 
 function loadSnapshot(data, background = false) {
   const previousPage = background && view === 'read' && pageKey()
@@ -1293,17 +1399,52 @@ function go(i) {
   if (view === 'work' && variant === 'A' && window.scrollY > 120) window.scrollTo({ top: 0 })
 }
 
-function startReading() {
+function startReading(target = book, fromStart = false) {
+  // 备课台保留进入时的书页。绘本馆和其他设备继续使用最近的阅读进度。
+  readerOrigin = { view, key: pageKey(), scroll: window.scrollY || 0, tab, panelScroll: $('#current')?.scrollTop || 0 }
+  const start = fromStart ? 0 : view === 'work' && target === book ? idx : positionOf(target)
+  if (target !== book) tab = 0
+  book = target
   view = 'read'
-  readMore = ''
+  if (fromStart) setPage(start)
+  else {
+    stopSound()
+    idx = start
+    readMore = ''
+    if (provider.isLocal && state.currentBook !== target.id) {
+      state.currentBook = target.id
+      save()
+    }
+  }
   render(true)
 }
 
+function exitReading() {
+  stopSound()
+  const origin = readerOrigin
+  readerOrigin = null
+  view = origin?.view || 'work'
+  if (view === 'work' && origin) {
+    const original = book.pages.findIndex((_, i) => pageKey(i) === origin.key)
+    if (original >= 0) idx = original
+    tab = origin.tab
+  }
+  render()
+  window.scrollTo(0, origin?.scroll || 0)
+  if (view === 'work' && origin?.key === pageKey() && $('#current')) $('#current').scrollTop = origin.panelScroll
+  const back = view === 'library' ? $('[data-do="readbook:' + books.indexOf(book) + '"]') : $('[data-do="read"]')
+  back?.focus({ preventScroll:true })
+  if (view === 'library') back?.closest('.shelf')?.scrollIntoView({ block:'nearest' })
+}
+
 function openBook(b) {
+  stopSound()
   book = b
   tab = 0
   view = 'work'
-  setPage(positionOf(b))
+  idx = positionOf(b)
+  state.currentBook = b.id
+  save()
   render(true)
 }
 
@@ -1336,20 +1477,10 @@ async function submitForm(kind, f) {
 
   if (kind === 'profile') {
     if (!f.name.trim()) return notice('请填写昵称')
-    if (f.parentLevel != null && +f.parentLevel !== state.parentLevel) {
-      state.parentLevel = +f.parentLevel
-      state.helpMode = 'auto'
-    }
-    syncProfiles()
-    const active = state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0]
-    Object.assign(active, {
-      name: f.name.trim(),
-      age: +f.age,
-      months: +f.months,
-      level: +f.level,
-      reply: +f.reply,
-    })
-    syncProfiles()
+    updateProfileDraft(f)
+    if (profileDraft.parentLevel !== state.parentLevel) state.helpMode = 'auto'
+    Object.assign(state, profileDraft)
+    stateTools.syncProfiles(state)
   } else if (kind === 'edit') {
     if (!f.text.trim()) return notice('请先写一段讲稿')
     remember()
@@ -1475,6 +1606,7 @@ async function submitForm(kind, f) {
     setPage(0)
     const confirmed = await save(true)
     closeModal(true)
+    readerOrigin = null
     view = 'library'
     render(true)
     if (confirmed) notice('已打卡！累计共读 ' + readCountFor(book.id) + ' 次')
@@ -1567,9 +1699,10 @@ document.addEventListener('click', async (e) => {
     v = parts.slice(1).join(':'),
     i = +v
 
+  if (['manage','upload'].includes(panel) && !['close','forceclose'].includes(a)) hideDiscard()
   if (a === 'speakline' && recording?.busy) return notice('结束跟读后再听示范。')
   if (a === 'speakline') recording?.player?.pause()
-  if (a !== 'speak' && a !== 'speakline' && !(a==='train' && ['play','slow'].includes(v)) && (speakId || autoReadTimer)) stopSound()
+  if (a !== 'speak' && a !== 'speakline' && a !== 'autoread' && !(a==='train' && ['play','slow'].includes(v)) && (speakId || autoReadTimer)) stopSound()
 
   if (['manage', 'delbook', 'editmeta'].includes(a) &&
       (jobInfo?.book === books[i] || preview?.target === books[i] || unsaved.has(books[i]?.id))) {
@@ -1634,21 +1767,32 @@ document.addEventListener('click', async (e) => {
     case 'book':
       openBook(books[i])
       break
+    case 'restart':
     case 'readbook':
-      book = books[i]
-      view = 'read'
-      idx = positionOf(book)
-      readMore = ''
-      render(true)
+      startReading(books[i], a === 'restart')
+      break
+    case 'sample':
+      if (modalDirty || draft?.pages.length || pendingFiles) {
+        closeModal(false, books[i])
+      } else {
+        closeModal(true)
+        openBook(books[i])
+      }
       break
     case 'close':
       closeModal(false)
       break
     case 'forceclose':
+      if (panel === 'settings' || panel === 'clientPage' || panel === 'edit') {
+        modalDirty = false
+        closeModal(false)
+        break
+      }
       closeModal(true)
+      if (v && books[i]) openBook(books[i])
       break
     case 'keepediting':
-      if ($('#discardConfirm')) $('#discardConfirm').hidden = true
+      hideDiscard()
       break
     case 'bgjob':
       closeModal(true)
@@ -1675,8 +1819,7 @@ document.addEventListener('click', async (e) => {
       startReading()
       break
     case 'exit':
-      view = 'work'
-      render(true)
+      exitReading()
       break
     case 'finish':
       finishBookModal()
@@ -1703,10 +1846,12 @@ document.addEventListener('click', async (e) => {
       render()
       break
     case 'autoread':
-      state.autoRead = !state.autoRead
-      save()
-      render()
-      notice(state.autoRead ? '已开启自动连读翻页，点朗读即可自动往后读' : '已关闭自动连读')
+      if (continuous) stopSound()
+      else await readContinuously()
+      break
+    case 'continueat':
+      go(i)
+      await readContinuously()
       break
     case 'size':
       state.font = state.font === 1 ? 1.2 : state.font === 1.2 ? 1.4 : state.font === 1.4 ? 0.85 : 1
@@ -1748,35 +1893,45 @@ document.addEventListener('click', async (e) => {
     case 'tab':
       tab = i
       updatePanel()
+      $('#sheetTab' + tab)?.focus({ preventScroll:true })
       break
     case 'profile':
       profile()
       break
     case 'pickprofile':
-      state.activeProfile = v
-      syncProfiles()
-      save()
-      profile()
-      render()
-      break
     case 'addprofile': {
-      const newId = 'p-' + Date.now()
-      state.profiles.push({ id: newId, name: '新宝贝', age: 3, months: 0, level: 1, reply: 0 })
-      state.activeProfile = newId
-      syncProfiles()
-      save()
+      if (profileDraft.profiles.some(p => !p.name)) {
+        $('dialog [name="name"]')?.focus()
+        return notice('请先填写昵称')
+      }
+      if (a === 'addprofile') {
+        const id = 'p-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)
+        profileDraft.profiles.push({ id, name: '新宝贝', age: 3, months: 0, level: 1, reply: 0 })
+        profileDraft.activeProfile = id
+      } else profileDraft.activeProfile = v
       profile()
+      if (a === 'addprofile') $('dialog [name="name"]')?.select()
+      else $('dialog [aria-pressed="true"]')?.focus({ preventScroll:true })
       break
     }
     case 'delprofile':
-      if (state.profiles.length > 1) {
-        state.profiles = state.profiles.filter((p) => p.id !== v)
-        state.activeProfile = state.profiles[0].id
-        syncProfiles()
-        save()
+    case 'keepchild':
+      hideDiscard()
+      $('#removeChild').hidden = a === 'keepchild'
+      if (a === 'delprofile') $('#removeChild').scrollIntoView({ block:'nearest' })
+      break
+    case 'removechild':
+      if (profileDraft.profiles.length > 1) {
+        profileDraft.profiles = profileDraft.profiles.filter(p => p.id !== profileDraft.activeProfile)
+        profileDraft.activeProfile = profileDraft.profiles[0].id
         profile()
-        render()
       }
+      break
+    case 'listenbook':
+      closeModal(true)
+      startReading()
+      if (idx !== i) go(i)
+      await readContinuously()
       break
     case 'bookaudio':
       await openBookAudio()
@@ -1804,6 +1959,7 @@ document.addEventListener('click', async (e) => {
       speak(v)
       break
     case 'speakline':
+      if (v === 'practiceplay' || v === 'practiceplayZh') return trainingAction(v === 'practiceplay' ? 'play' : 'meaning')
       speak(v, b.dataset.text || '', b.dataset.lang || null, v.startsWith('missed') ? .65 : state.speed)
       break
     case 'edit':
@@ -1960,16 +2116,26 @@ document.addEventListener('keydown', (e) => {
   )
     return
   if (e.key === 'Escape' && view === 'read') {
+    exitReading()
+    return
+  }
+  if (e.target.closest('[role="tab"]') && ['Home','End'].includes(e.key)) {
+    e.preventDefault()
     stopSound()
-    view = 'work'
-    render(true)
+    tab = e.key === 'Home' ? 0 : tabs.length - 1
+    updatePanel()
+    $('#sheetTab' + tab)?.focus({ preventScroll:true })
     return
   }
   if (!['ArrowLeft', 'ArrowRight'].includes(e.key) || view === 'library') return
   e.preventDefault()
   stopSound()
   const dir = e.key === 'ArrowLeft' ? -1 : 1
-  if (e.shiftKey) cycle(dir)
+  if (!e.shiftKey && e.target.closest('[role="tab"]')) {
+    tab = (tab + dir + tabs.length) % tabs.length
+    updatePanel()
+    $('[data-do="tab:' + tab + '"]')?.focus()
+  } else if (e.shiftKey && view === 'work') cycle(dir)
   else if (view === 'read' || variant === 'A') go(idx + dir)
   else {
     go(idx + dir)
@@ -2008,7 +2174,7 @@ if (window.speechSynthesis) {
 }
 
 function closeWarning() {
-  if (writingBooks || switchingShelf) return '正在写入书库，建议等保存完成后再退出。'
+  if (writingBooks || switchingShelf || deviceStyleWrite) return '正在写入书库，建议等保存完成后再退出。'
   if (unsaved.size || (savedState && saveStatus !== 'saved')) return '有修改未能写入书库，请返回工作台重试保存。'
   if (job) return '备课还在进行。退出后只保留已保存的进度。'
   if (testController) return '正在设置备课助手。退出会中断这次操作。'
@@ -2018,7 +2184,7 @@ function closeWarning() {
 
 async function prepareForClose() {
   if (savedState) {
-    await Promise.race([flushState(), new Promise((resolve) => setTimeout(resolve, 5000))])
+    await Promise.race([Promise.all([flushState(), deviceStyleWrite]), new Promise((resolve) => setTimeout(resolve, 5000))])
   }
   // Mac 关闭主窗口会结束本机服务。Windows 只关闭浏览器时仍可继续陪读。
   const warning = closeWarning()
@@ -2035,7 +2201,11 @@ async function prepareForClose() {
 window.addEventListener('focus', refreshCompanion)
 window.addEventListener('pagehide', flushState)
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) flushState()
+  if (document.hidden) {
+    stopSound()
+    stopPreview()
+    flushState()
+  }
   else refreshCompanion()
 })
 window.addEventListener('beforeunload', (e) => {

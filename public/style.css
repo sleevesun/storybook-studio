@@ -320,6 +320,11 @@ nav .active:after,
   white-space: nowrap;
   margin-left: 5px;
 }
+.sampleLabel {
+  white-space:nowrap;
+  font-size:13px;
+  color:var(--muted);
+}
 .saved svg {
   color: #7e9c88;
 }
@@ -941,6 +946,7 @@ form {
   border-bottom: 1px solid var(--line);
 }
 .modalft {
+  flex:none;
   justify-content: flex-end;
   border-top: 1px solid var(--line);
 }
@@ -2659,6 +2665,13 @@ details.absent p{margin-top:5px}
   white-space: normal;
   text-align: left;
 }
+.vocabPill {
+  align-items:center;
+  min-height:44px;
+  max-width:100%;
+  overflow-wrap:anywhere;
+}
+.vocabPill svg { flex:none }
 .vocabPill b,
 .vocabChip b {
   font-family: var(--en);
@@ -2803,12 +2816,21 @@ details.absent p{margin-top:5px}
 /* 备课助手和高级设置共享同一套检测进度与按钮。 */
 #advancedModel, #assistantArea, .prepAssistant { display:grid; gap:12px; min-width:0 }
 #assistantArea:empty { display:none }
-#guidedPicker {
-  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center;
-  gap:12px; min-width:0; font-size:14px; font-weight:550;
-}
-#guidedPicker select { min-width:0; font-weight:400; }
+#guidedPicker { min-width:0; font-size:14px; font-weight:550; }
+#guidedPicker summary { cursor:pointer; color:var(--dim); padding-block:6px }
+#guidedPicker select { min-width:0; margin-top:6px; font-weight:400; }
+#assistantArea [data-start-back] { justify-self:start; padding-inline:0 }
 #guidedPicker select:disabled { color:var(--dim); opacity:1; -webkit-text-fill-color:var(--dim); }
+.startOptions { display:grid; gap:10px }
+.startOption {
+  padding:16px; justify-content:space-between; gap:16px; text-align:left; white-space:normal;
+  border:1px solid var(--line); border-radius:14px;
+}
+.startOption svg { color:var(--muted); flex:none }
+.startOption small { display:block; color:var(--dim); font-size:14px; line-height:1.55; margin-top:4px }
+.startOption strong { font-size:16px; font-weight:600 }
+.startOption:hover { background:var(--hover) }
+.startOption[data-start="free"] { background:var(--guide-paper); color:var(--guide-text); border-color:transparent }
 .assistantList { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
 .assistantChoice {
   min-width:0; text-align:left; white-space:normal; justify-content:space-between;
@@ -2915,7 +2937,6 @@ details.absent p{margin-top:5px}
   #stab-audio .voicePair:not(.voiceAppearance) { grid-template-columns:minmax(0,1fr); gap:14px }
 }
 @media (max-width:380px) {
-  #guidedPicker { grid-template-columns:minmax(0,1fr); gap:5px }
   #stab-model .endRow .grow { display:none }
   #stab-model .endRow { justify-content:space-between }
   #stab-model .endRow .primary { flex:auto }

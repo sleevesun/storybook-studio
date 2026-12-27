@@ -35,8 +35,14 @@
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] { --guide-paper:#243b33; --guide-text:#ade1c8 }
 }
-.script { padding-top:0; margin-bottom:12px }
+.script { padding-top:0; margin-bottom:12px; container: script / inline-size }
 .script .scriptHead { flex-wrap:wrap; gap:9px }
+.scriptHead .listen { font-weight:550 }
+@container script (max-width:375px) {
+  .scriptHead .listen [data-lbl] { display:none }
+}
+.practiceCard .chip,.training .chip,.prompter .chip { min-width:44px; min-height:44px }
+
 .scriptHead h2 { white-space:nowrap }
 .helpSelect { min-height:34px; width:auto; max-width:118px; padding:6px 26px 6px 9px; font-size:13px; color:var(--guide-text); background-color:var(--guide-paper); background-position:right 6px center; border:1px solid transparent; border-radius:9px; cursor:pointer; font-weight:550 }
 .parentCue,.stageSuggestion,.prompter {
@@ -47,41 +53,64 @@
 .parentCue b { display:block; margin-bottom:3px; font-weight:620 }
 .prompter b { font-size:18px }
 .prompter p { margin:6px 0 }
-.guidedLines,.guidedLines button,.phraseRow,.questionRow,.practiceCard,.familyText,.lifePhrase,.translation,.sourceText,.talkBox,.checks,.readOriginal,.hint,.practiceSource { overflow-wrap:anywhere; word-break:normal }
+.guidedLines,.guidedLines button,.phraseRow,.practiceCard,.familyText,.lifePhrase,.translation,.sourceText,.talkBox,.checks,.readOriginal,.hint,.practiceSource { overflow-wrap:anywhere; word-break:normal }
 .guidedLines { display:grid; gap:12px; margin:13px 0 16px; white-space:normal }
-.phraseRow,.questionRow,.lifePhrase,.nextLine > div:not([hidden]) { display:flex; gap:12px; align-items:center; justify-content:space-between }
-.phraseRow > div,.questionRow > div,.lifePhrase > div,.nextLine > div > div { min-width:0; flex:1 }
-.phraseRow button:not(.phraseLearn) { line-height:1.38; white-space:pre-line }
-.phraseLearn { flex-shrink:0; color:var(--muted); background:var(--hover); width:34px; height:34px; border-radius:50% }
-.phraseLearn:hover { background:var(--soft); color:var(--accent) }
-.phraseActions { display:inline-flex; align-items:center; gap:4px; flex:none }
-.phraseActions .chip { padding:0; width:34px; height:34px }
+.phraseRow,.lifePhrase,.nextLine > div:not([hidden]) { display:flex; gap:12px; align-items:center; justify-content:space-between }
+.phraseRow > div,.lifePhrase > div,.nextLine > div > div { min-width:0; flex:1 }
+.phraseLearn {
+  flex:none; min-width:50px; min-height:44px; padding:0 10px;
+  font:600 14px/1.4 -apple-system,sans-serif; color:var(--dim); background:var(--hover); border-radius:12px;
+}
+.phraseLearn:hover { background:var(--soft); color:var(--strong) }
 .translation,.reader .translation,.flow article .translation,.scene .translation,.details .translation {
   display:block; font-family:inherit; font-size:14px; font-weight:400; color:var(--dim);
   line-height:1.55; letter-spacing:normal; white-space:pre-wrap; margin:2px 0 0;
 }
 .reader .translation { font-size:calc(16px * var(--scale)) }
 .reader .parentCue { margin-top:0; font-size:calc(16px * var(--scale)) }
-.reader .turnCue .questionRow p { font-size:calc(20px * var(--scale)) }
+.phraseRow button.phraseVoice {
+  display:flex; width:100%; min-width:0; min-height:44px; gap:9px; align-items:center; justify-content:flex-start;
+  text-align:left; margin:0; padding:4px 5px; border-radius:9px; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.phraseVoice span { min-width:0 }
+.phraseVoice svg { color:var(--accent); flex:none }
+.phraseVoice.translation svg { color:currentColor; width:15px; margin-inline:1px }
+.phraseVoice:not(.translation,.lineBtn,.readLineBtn,.targetPhrase) { font:550 18px/1.45 var(--en); color:var(--ink) }
+.reader .phraseVoice:not(.translation,.readLineBtn) { font-size:calc(20px * var(--scale)) }
+@media (hover:hover) {
+  .phraseVoice:hover { background:var(--hover) }
+}
+.readPosition { color:var(--dim); font-size:14px; white-space:nowrap; font-variant-numeric:tabular-nums }
+.reader footer .readControls { gap:7px }
+.readControls button { border-radius:13px; font-size:15px; font-weight:600 }
+.reader footer .readControls button { min-width:90px; width:auto; min-height:44px; padding:0 12px; color:var(--guide-text); background:var(--guide-paper); gap:6px }
+.reader footer .readControls button.playing { background:var(--soft); color:var(--strong) }
+.reader footer .readControls span { min-width:0; font-size:inherit }
+.reader footer .step,.reader footer .primary,.scriptHead .listen { min-height:44px; min-width:44px }
+@container script (min-width:376px) { .scriptHead .listen { min-width:76px } }
+.pictureOnly { padding:16px; background:var(--hover); border-radius:14px }
+.pictureOnly h2 { font-size:19px }
+.pictureOnly p { color:var(--dim); line-height:1.6; margin:7px 0 12px }
+.shelfActions { flex-wrap:wrap }
 .reader .guidedLines { gap:16px }
 .sourceText,.inlineTalk,.checks { border-top:1px solid var(--line); padding:12px 0; font-size:15px }
 .inlineTalk { margin-top:14px }
 .sourceText summary,.inlineTalk summary,.checks summary { font-size:14px; font-weight:600; color:var(--body); cursor:pointer; padding:4px 0 }
 .checks .chip { margin:4px 6px 0 0; white-space:normal; text-align:left; height:auto }
 .sourceText p { white-space:pre-line; line-height:1.6 }
-.sourceText .questionRow,.inlineTalk .talkBox,.checks .sub { margin-top:10px }
+.sourceText .phraseRow,.inlineTalk .talkBox,.checks .sub { margin-top:10px }
 .assistBtn { margin-top:10px; background:var(--soft); color:var(--strong) }
-.questionRow b,.nextLine b,.lifePhrase b { font:600 18px/1.45 var(--en); color:var(--ink) }
+.nextLine b,.lifePhrase b { font:600 18px/1.45 var(--en); color:var(--ink) }
 .talkBox .sub { margin:9px 0; font-size:13px }
 .choices { display:flex; flex-wrap:wrap; gap:7px }
 .choices button[aria-pressed=true] { background:var(--guide-text); color:var(--guide-paper); border-color:var(--guide-text) }
 .nextLine > div[hidden] { display:none }
-.reader .more,.reader .nextLine,.reader .phraseRow,.reader .questionRow,.reader .bridge {
+.reader .more,.reader .nextLine,.reader .phraseRow,.reader .bridge {
   scroll-margin-block:82px calc(82px + env(safe-area-inset-bottom))
 }
 .nextLine > div:not([hidden]) { padding:12px 14px; margin-top:10px; border-radius:12px; background:var(--guide-paper); scroll-margin:80px }
 .turnCue { margin:14px 0 8px; padding:13px 16px }
-.turnCue .questionRow { margin-top:0; gap:10px }
+.turnCue .phraseRow { gap:10px }
 .turnCue h3 { display:flex; gap:6px; align-items:center; margin:0; font-size:14px; color:var(--notetext) }
 .turnCue p { color:var(--ink) }
 .turnCue .translation { color:var(--notetext) }
@@ -104,7 +133,7 @@
 .practiceAudio { display:flex; flex-wrap:wrap; gap:10px; align-items:center }
 .practiceAudio small { flex:1; min-width:130px; color:var(--muted); font-size:13px; line-height:1.5 }
 .training .row { gap:8px }
-.training button { min-height:36px }
+.training button { min-height:44px }
 .training button[aria-pressed='true'] { color:var(--guide-text); background:var(--guide-paper); border-color:var(--guide-text) }
 .practiceNav { margin-top:18px; padding-top:16px; border-top:1px solid var(--line) }
 .practiceNav select { min-width:0; flex:1; max-width:100%; text-overflow:ellipsis }
@@ -125,7 +154,7 @@
   }
   .reader .readpic { max-width:none; top:76px; width:min(100%,calc((100dvh - 152px) * 4 / 3)) }
   .reader .readbar,.reader footer { height:56px }
-  .reader .phraseRow,.reader .questionRow,.reader .bridge {
+  .reader .phraseRow,.reader .bridge {
     scroll-margin-block:62px calc(62px + env(safe-area-inset-bottom))
   }
 }
@@ -146,8 +175,12 @@
   .phraseRow { gap:5px }
 }
 @media (max-width:390px) {
-  .phraseActions { flex-direction:column; gap:2px }
-  .phraseActions .chip { min-width:44px }
+  .reader footer { gap:8px; padding-inline:6px }
+  .reader footer .readControls button { font-size:14px; min-width:72px; padding-inline:8px }
+  .reader footer .primary { padding-inline:10px }
+  .reader .readPosition { font-size:13px }
+  .reader .phraseVoice { gap:7px }
+  .practiceCard .targetPhrase { font-size:20px }
   .top nav { gap:6px; margin-left:2px }
   .top .brand { font-size:16px; gap:4px }
   .top .brand svg { width:26px }
@@ -163,7 +196,9 @@
   .top:has(.lanChip) .brand span { display:none }
   .script .scriptHead .grow { display:none }
   .script .scriptHead .helpSelect { margin-left:auto; padding-left:5px; padding-right:18px; background-position:right 2px center }
-  .script .scriptHead .listen,.script .scriptHead .edit { min-width:34px; width:34px; padding-inline:4px }
+  .script .scriptHead .listen,.script .scriptHead .edit { min-width:44px; width:44px; padding-inline:4px }
+  .script .scriptHead h2 svg { display:none }
+  .script .scriptHead h2 { font-size:14px }
 }
 /* 横屏手机和平板也保留便于手指点按的区域，避免仅按屏幕宽度判断设备。 */
 :root[data-client=companion] #app { padding-inline:env(safe-area-inset-left) env(safe-area-inset-right) }
@@ -178,7 +213,17 @@
 :root[data-client=companion] :is(.readbar .helpSelect,.rail .step) {
   min-width:44px; min-height:44px;
 }
-:root[data-client=companion] .shelfActions { flex-wrap:wrap }
+:root[data-client=companion] .exportBtn { margin-left:auto }
+@media (max-width:550px) {
+  :root[data-client=companion] .bar .actions .ghost { width:auto; padding-inline:8px; font-size:14px }
+  :root[data-client=companion] .bar .actions .ghost > span { display:inline }
+  :root[data-client=companion] .bar .actions .ghost :is(svg,.wideOnly),
+  :root[data-client=companion] .bar .sampleLabel { display:none }
+}
+@media (max-width:370px) {
+  :root[data-client=companion] .shelfActions .grow { display:none }
+  :root[data-client=companion] .shelfActions .chip { padding-inline:6px; font-size:13px }
+}
 :root[data-client=companion] .notes textarea { font-size:16px }
 @media (max-width:350px) {
   :root[data-client=companion] .readbar { padding-inline:4px; gap:4px }
@@ -186,6 +231,6 @@
 }
 @media (prefers-reduced-motion:no-preference) {
   .nextLine > div:not([hidden]),.training,.sourceText[open] > div,.inlineTalk[open] > div { animation:guideIn var(--guide-ease) both }
-  .helpSelect,.phraseLearn,.choices button { transition:background-color var(--guide-ease),color var(--guide-ease) }
+  .helpSelect,.phraseLearn,.phraseVoice,.readControls button,.choices button { transition:background-color var(--guide-ease),color var(--guide-ease) }
 }
 @keyframes guideIn { from { opacity:.55; transform:translateY(3px) } to {opacity:1;transform:none} }

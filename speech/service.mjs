@@ -73,7 +73,7 @@ export function createSpeechService(
   }
 
   async function check(bookId, items, expected) {
-    if (expected && expected !== revision) throw new ServiceError('语音设置已变化，请重新打开整本语音。')
+    if (expected && expected !== revision) throw new ServiceError('语音设置已变化，请重新打开「生成音频」。')
     if (!Array.isArray(items) || items.length > 120) throw new ServiceError('请分批检查语音。')
     const found = await Promise.all(
       items.map(async (data) => {
@@ -92,7 +92,7 @@ export function createSpeechService(
     if (typeof bookId !== 'string') throw new ServiceError('缺少绘本信息。')
     if (!local && (preview || force || prepare)) throw new ServiceError('仅电脑端可管理语音。')
     if (!preview && data.revision && data.revision !== revision)
-      throw new ServiceError('语音设置已变化，请重新打开整本语音。')
+      throw new ServiceError('语音设置已变化，请重新打开「生成音频」。')
     const base = preview ? validateTTSConfig(data.config, current, data.lang || 'en-US') : current
     if (base.provider === 'system') throw new ServiceError('当前使用设备朗读，请先切换到可生成文件的语音。')
     const selected = resolve(

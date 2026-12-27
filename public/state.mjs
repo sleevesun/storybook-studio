@@ -45,7 +45,7 @@ export function syncProfiles(state) {
 export function normalizeState(raw = {}, books = []) {
   const state = {
     speed: 0.87, theme: 'auto', ttsVoice: '', ttsVoiceZh: '', showOriginal: true, autoRead: false,
-    font: 1, show: true, edits: {}, pos: { sock: 4 }, plans: {}, history: [],
+    font: 1, show: true, edits: {}, pos: {}, plans: {}, history: [],
     parentLevel: 0, helpMode: raw.show === false ? 'plain' : 'auto', favorites: [],
     ...structuredClone(raw),
   }

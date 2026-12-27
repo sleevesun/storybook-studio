@@ -43,23 +43,47 @@
 .narrationPages select { flex:1; min-width:0; font-weight:550; text-align:center }
 .narrationPages button { width:38px; height:38px; border-radius:12px; background:var(--hover) }
 #audioSentences { min-width:0 }
-.audioSentence { display:grid; grid-template-columns:51px minmax(0,1fr) 34px auto; align-items:center; gap:8px; padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; line-height:1.5 }
+.audioSentence { display:grid; grid-template-columns:51px minmax(0,1fr) auto; align-items:center; gap:8px; padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; line-height:1.5 }
 .audioSentence [lang^=en] { font-family:var(--en); font-size:16px }
-.audioSentence .chip { min-height:32px; padding:0 10px; font-size:13px }
+.audioPlay { min-height:44px; padding:5px; justify-content:flex-start; gap:9px; border-radius:9px; text-align:left; white-space:normal; overflow-wrap:anywhere }
+.audioPlay svg { color:var(--accent); flex:none }
+@media (hover:hover) { .audioPlay:not(:disabled):hover { background:var(--hover) } }
+.audioSentence .chip { min-height:44px; padding:0 10px; font-size:13px }
 .audioRole { display:flex; gap:4px; align-items:center; color:var(--muted); font-size:12px }
 .audioRole.done { color:var(--strong) }
-.unitVoice { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; min-height:28px; padding:0; border-radius:50%; color:inherit; vertical-align:middle; margin-left:4px; flex-shrink:0 }
+.unitVoice { display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; min-height:44px; padding:0; border-radius:50%; color:inherit; vertical-align:middle; margin-left:4px; flex-shrink:0 }
 .parentCue > .unitVoice { float:right }
-.spokenTranslation { display:flex; align-items:baseline; gap:2px; color:var(--muted) }
-.spokenTranslation .translation { margin:0; min-width:0 }
-.spokenTranslation .unitVoice { align-self:center }
+/* 工具栏变窄时先让出图标位置，动作名称保持可见。 */
 @container bookbar (max-width:1190px) {
-  .actions .bookAudioBtn span { display:none }
-  .actions .bookAudioBtn { padding-inline:10px }
+  .actions .ghost svg { display:none }
+  .nameRow:has(.sampleLabel) .saved { display:none }
 }
-@container bookbar (max-width:1090px) {
-  .actions .ghost:not(.prepareBtn) span { display:none }
-  .actions .ghost:not(.prepareBtn) { padding-inline:10px }
+@media (min-width:551px) and (max-width:1040px) {
+  .bar .actions .ghost { width:auto; padding-inline:8px }
+  .bar .actions .ghost span { display:inline }
+  .bar .actions .ghost svg { display:none }
+}
+@media (min-width:551px) and (max-width:990px) {
+  .bar:has(.nameRow) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto;
+    gap:10px; padding-block:12px;
+  }
+  .bar .layouts { width:auto; order:0 }
+  .bar .layouts button { flex:auto; padding-inline:9px }
+  .bar .layouts svg { display:none }
+  .bar .nameRow ~ .actions { grid-column:1/-1 }
+  .bar .nameRow ~ .actions button { flex:1; min-height:42px; white-space:nowrap }
+  .bar .nameRow ~ .actions .primary { flex:1.2 }
+  .flow aside { top:132px }
+  .flow article { scroll-margin-top:128px }
+}
+@media (min-width:710px) and (max-width:990px) {
+  .bar .nameRow ~ .actions .ghost svg { display:block }
+}
+@media (max-width:550px) {
+  .bar .actions .ghost.bookAudioBtn { width:auto; padding-inline:7px }
+  .bar .actions .ghost.bookAudioBtn span { display:inline; font-size:13px }
+  .bar .actions .bookAudioBtn svg { display:none }
 }
 @media (max-width:600px) {
   .voiceEditor { gap:12px }
@@ -70,7 +94,7 @@
   .voiceFooter { flex-wrap:wrap; gap:8px }
   .voiceFooter .chip { flex:1; padding:0 4px }
   .voiceFooter .primary { flex-basis:100% }
-  .audioSentence { grid-template-columns:minmax(0,1fr) 34px auto; gap:4px }
+  .audioSentence { grid-template-columns:minmax(0,1fr) auto; gap:4px }
   .audioRole { grid-column:1/-1 }
   .narrationPages select { font-size:14px }
 }
@@ -86,4 +110,4 @@
 
 .guidedLines .currentNarration,
 .turnCue .currentNarration,
-.reader .bridge.currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }
+.reader .bridge .currentNarration { background:var(--soft); color:var(--strong); border-radius:6px }

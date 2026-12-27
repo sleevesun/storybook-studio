@@ -471,11 +471,11 @@ const prepLimitHint = () => canPrepare() && provider.freeLimit?.retryAt > Date.n
 
 const scopeHint = ({ showLimit = true } = {}) =>
   '<div class="prepAssistant">' +
-  btn('settings:model', icon('Sparkles', 16) + esc(providerName()) + icon('ChevronRight', 15), 'chip') +
+  (canPrepare() ? btn('settings:model', icon('Sparkles', 16) + esc(providerName()) + icon('ChevronRight', 15), 'chip') : '') +
   (showLimit ? prepLimitHint() : '') +
   (!canPrepare() ? '<p class="sub">' +
-    (provider.verification === 'expired' ? '助手有变化，请重新试备课。' : '先选好助手并试备课。') +
-    '这里的讲读要求会为你保留。</p>' :
+    (provider.verification === 'expired' ? '助手有变化，请重新试备课。' : '下一步选择助手，确认后才会发送书页。') +
+    '讲读要求会保留。</p>' :
   '<p class="sub privacy">' +
   icon('Info', 15) +
   '<span>' +
@@ -562,8 +562,13 @@ function localToolDetails({ cli, desktop, missing }) {
 }
 
 async function settings(initialTab = 'model') {
-  await Promise.all([statusRequest, ttsStatusRequest])
-  const restore = capturePrep()
+  await Promise.all([statusRequest, ttsStatusRequest, deviceStyleWrite])
+  const manualTarget = ['work','read'].includes(view) && !['bookAudio','assist'].includes(panel) &&
+    (panel !== 'plan' || books[+$('#dialogform').elements.book.value] === book)
+  const audioTarget = panel === 'bookAudio' ? book : null
+  const audioPage = Number($('#audioPage')?.value ?? idx)
+  const audioNotes = $('#voiceNotes')?.checked
+  const restore = audioTarget ? () => { if (book === audioTarget) openBookAudio(audioPage, audioNotes) } : capturePrep()
   if (modal.open) closeModal(true)
   returnToPrep = restore
   const localHost = provider.isLocal !== false
@@ -639,7 +644,7 @@ async function settings(initialTab = 'model') {
     const paneModel = $('#stab-model')
     paneModel.innerHTML = `<div class="prefHead"><h3 id="assistantHeading">选择备课助手</h3><button id="rescan" type="button" class="chip">${icon('RefreshCw', 14)}重新查找</button></div>
       <section id="assistantArea"></section>
-      <label id="guidedPicker" hidden><span>备课模型</span><select id="guidedModel" aria-label="备课模型" aria-describedby="testStatus"></select></label>
+      <details id="guidedPicker" hidden><summary>更换备课模型</summary><select id="guidedModel" aria-label="备课模型" aria-describedby="testStatus"></select></details>
       <div id="advancedModel" hidden>
         <div class="sourceTabs" role="tablist" aria-label="模型来源"><button type="button" role="tab" data-source="local" aria-selected="true">${icon('Monitor', 16)}本机工具</button><button type="button" role="tab" data-source="api" aria-selected="false">${icon('LockKeyhole', 16)}API Key / 本机代理</button></div>
         <section id="pickArea"></section>
@@ -668,7 +673,7 @@ async function settings(initialTab = 'model') {
       help.innerHTML = assistantDetails(entry, provider.platform)
       help.hidden = !help.innerHTML
       if (!help.hidden && canUseClient() && !freeAssistant(entry)) {
-        help.insertAdjacentHTML('beforeend', btn('clientPage', '用客户端讲本页', 'modeSwitch'))
+        help.insertAdjacentHTML('beforeend', btn('clientPage', '用其他 AI 帮我写', 'modeSwitch'))
       }
       for (const button of help.querySelectorAll('.assistantCommand button')) {
         button.onclick = async () => {
@@ -805,10 +810,50 @@ async function settings(initialTab = 'model') {
       }
     }
 
+    function showGettingStarted(items) {
+      ++generation
+      selected = null
+      guidedModel = ''
+      picker.hidden = extras.hidden = rail.hidden = saveBtn.hidden = probeBtn.hidden = help.hidden = true
+      saveBtn.disabled = true
+      const free = items.find(freeAssistant)
+      const existing = items.find(item => !freeAssistant(item))
+      const action = (id, title, detail) =>
+        '<button type="button" class="startOption" data-start="' + id + '"><span><strong>' + title +
+        '</strong><small>' + detail + '</small></span>' + icon('ChevronRight',17) + '</button>'
+      $('#assistantHeading').textContent = '想怎么准备讲稿？'
+      assistantArea.innerHTML = '<div class="startOptions">' +
+        (free ? action('free','免费试讲', '免登录，使用测试图和样书。' + (needsFreeDownload(free) ? '需先下载组件，' : '') + '额度有限。') : '') +
+        (existing ? action('existing','使用已有助手','查看这台电脑上的助手，登录后先试讲。') : '') +
+        (manualTarget ? action('manual','手写本页','自己写或粘贴讲稿，无需登录。') : '') + '</div>'
+      setMetric('')
+      assistantArea.querySelectorAll('[data-start]').forEach(button => {
+        button.onclick = () => {
+          if (button.dataset.start === 'manual') {
+            const restore = returnToPrep
+            closeModal(true)
+            editPage(restore)
+            return
+          }
+          chooseAssistant(button.dataset.start === 'free' ? free.id : existing.id)
+          assistantArea.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true })
+        }
+      })
+    }
+
     function renderChoices() {
+      $('#assistantHeading').textContent = '选择备课助手'
       const focused = assistantArea.contains(document.activeElement) && document.activeElement.dataset.assistant
       const items = assistantChoices(registry, provider)
-      assistantArea.innerHTML = assistantList(items, selected, provider, results, expanded)
+      const offerStart = !provider.model && !items.some(item => item.checked?.length)
+      assistantArea.innerHTML = (offerStart ? '<button class="modeSwitch" type="button" data-start-back>' +
+        icon('ChevronLeft', 16) + '返回讲稿准备方式</button>' : '') + assistantList(items, selected, provider, results, expanded)
+      const back = assistantArea.querySelector('[data-start-back]')
+      if (back) back.onclick = () => {
+        if (testController) return
+        showGettingStarted(items)
+        assistantArea.querySelector('[data-start]')?.focus()
+      }
       for (const button of assistantArea.querySelectorAll('[data-assistant]')) {
         if (button.dataset.assistant === focused) button.focus({ preventScroll: true })
         button.onclick = () => {
@@ -859,6 +904,7 @@ async function settings(initialTab = 'model') {
       extras.hidden = false
       extras.innerHTML = '<button type="button" class="chip">' + (freeAssistant(selected) ? '换个免费模型' : '换个模型') + '</button>'
       extras.querySelector('button').onclick = () => {
+        picker.open = true
         modelSelect.focus()
         modelSelect.scrollIntoView({ block: 'nearest' })
         try { modelSelect.showPicker?.() } catch {}
@@ -881,11 +927,11 @@ async function settings(initialTab = 'model') {
         if (canUseClient()) {
           help.querySelector('.modeSwitch')?.remove()
           setMetric(guide.text + (imageCheckFailed(results.get(selected.id) || {}) ?
-            '可以先用客户端讲本页，或稍后点「重新查找」。' : '把图片和讲读要求复制到客户端即可。整本自动备课请换一个助手。'))
-          extras.innerHTML = btn('clientPage', '用客户端讲本页', 'primary')
+            '可以先请其他 AI 写这一页，或稍后点「重新查找」。' : '把图片和讲读要求复制到客户端即可。整本自动备课请换一个助手。'))
+          extras.innerHTML = btn('clientPage', '用其他 AI 帮我写', 'primary')
           return
         }
-        setMetric(guide.text + '打开书页后，点「AI 改写 → 用客户端讲本页」。自动准备整本请换一个助手。')
+        setMetric(guide.text + '打开书页后，点「AI 改写 → 用其他 AI 帮我写」。自动准备整本请换一个助手。')
       }
       if (guide.action === 'alternative' || guide.action === 'client') {
         const another = assistantChoices(registry, provider).find(item => item.availability === 'cli' &&
@@ -1047,6 +1093,7 @@ async function settings(initialTab = 'model') {
       const items = assistantChoices(registry, provider)
       selected = items.find(x => x.id === id) || items[0]
       renderHelp(selected)
+      picker.open = false
       guidedModel = ''
       picker.hidden = true
       extras.hidden = rail.hidden = saveBtn.hidden = probeBtn.hidden = true
@@ -1074,7 +1121,7 @@ async function settings(initialTab = 'model') {
         if (guidedModel) setMetric('免费模型列表已变化，未开始试讲。请重新选择模型。', 'bad')
       }
       if (setupAction && !paneModel.hidden) {
-        const next = guidedModel ? modelSelect : extras.querySelector('button')
+        const next = guidedModel ? picker.querySelector('summary') : extras.querySelector('button')
         next?.focus()
         next?.scrollIntoView({ block: 'nearest' })
       }
@@ -1316,7 +1363,10 @@ async function settings(initialTab = 'model') {
         registry = list
         results.clear()
         toggle.disabled = false
+        const items = assistantChoices(list, latest)
         if (advanced) drawSource(current)
+        else if (!current && !latest.model && !items.some(item => item.checked?.length) && items.length)
+          showGettingStarted(items)
         else chooseAssistant(current, setupAction, trialModel)
       } catch {
         if (generation === n && pickArea.isConnected) {
@@ -1714,7 +1764,7 @@ function outline() {
     '全书导读',
     stageCard(b) + guide + familyBlock(b) + familyBlock(b,true) + guideChecks(b) +
       '<div class="row wrapRow">' + assistButton(b) +
-      btn('practice',icon('Headphones',16)+'家长预习','ghost') +
+      btn('practice',icon('BookOpenText',16)+'家长预习','ghost') +
       (provider.isLocal ? btn('plan:' + books.indexOf(b), icon('Sparkles') + '整本备课', 'ghost') : '') +
       btn('export:' + books.indexOf(b), icon('Printer') + '导出 / 打印小抄', 'ghost') +
       '</div>',
@@ -1772,8 +1822,8 @@ function adjust(action = '') {
       (action === 'ask' ? 'checked' : '') +
       '><span>在讲稿里加入互动</span></label>' +
       scopeHint() +
-      btn('clientPage', icon('Copy', 16) + '用客户端讲本页', 'modeSwitch'),
-    canPrepare() ? '生成改写预览' : '选择备课助手',
+      btn('clientPage', icon('Copy', 16) + '用其他 AI 帮我写', 'modeSwitch'),
+    canPrepare() ? '生成改写预览' : '下一步，选择助手',
   )
 }
 
@@ -1836,41 +1886,44 @@ function endClientPage() {
   clientDraft = null
 }
 
-async function openClientPage() {
+async function openClientPage(resume = null) {
   if (!provider.isLocal || view !== 'work' || !book || testController || switchingShelf || clientDraft) return
   if (job || preview || unsaved.has(book.id)) return notice('请先完成当前备课或保存讲稿。')
-  const draft = panel === 'adjust' ? Object.fromEntries(new FormData($('#dialogform'))) : {}
-  const item = {
+  const draft = resume?.item.draft || (panel === 'adjust' ? Object.fromEntries(new FormData($('#dialogform'))) : {})
+  const item = resume?.item || {
     target: book, index: idx, key: pageKey(), turn: book.pages[idx].turn, before: JSON.stringify(edit()),
-    revision: book.revision, shelfId, restore: capturePrep(),
+    revision: book.revision, shelfId, draft, restore: capturePrep(),
     level: Number(draft.level ?? page().lvl), teachLang: draft.teachLang || page().teachLang || 'en',
   }
   if (modal.open) closeModal(true)
   clientDraft = item
-  popup('clientPage', '用客户端讲第 ' + (idx + 1) + ' 页',
+  popup('clientPage', '用其他 AI 帮我写 · 第 ' + (idx + 1) + ' 页',
     '<div class="clientPage"><img alt="当前书页" id="clientPicture" hidden><div><h3>' +
       esc(book.name) + '</h3><p class="sub">' + esc(['启蒙', '基础', '进阶'][item.level]) + ' · ' +
       esc(({ en: '英文口语', bilingual: '中英双语', zh: '中文共读' })[item.teachLang]) + '</p>' +
       '<a class="officialLink" id="clientDownload" hidden>保存书页图片</a></div></div>' +
-    '<div class="clientStep"><h3>1　把书页和要求发给助手</h3>' +
+    '<div class="clientStep"><h3>先把书页和要求发给助手</h3>' +
       '<p class="sub">打开 WorkBuddy、豆包工作或其他能看图的客户端。先复制书页并粘贴，再把讲读要求粘贴到同一条消息里，确认后发送。</p>' +
       '<details class="assistantDetails"><summary>还没有客户端？</summary>' +
       '<p>任选一个，从官网下载安装，登录后新建对话。已有新版豆包电脑版也可以直接使用。</p>' +
       clientLink('workbuddy') + clientLink('doubao') + '</details>' +
-      '<div class="row"><button type="button" class="chip" id="copyPage" disabled>复制书页</button>' +
-      '<button type="button" class="chip" id="copyPrompt" disabled>复制讲读要求</button></div>' +
+      '<div class="row"><button type="button" class="chip" id="copyPage" disabled>① 复制书页</button>' +
+      '<button type="button" class="chip" id="copyPrompt" disabled>② 复制讲读要求</button></div>' +
       '<details class="assistantDetails"><summary>查看讲读要求</summary><textarea id="clientPrompt" readonly rows="5"></textarea></details></div>' +
-    label('2　粘贴助手回复', '<textarea name="reply" required rows="4" maxlength="60000" spellcheck="false" placeholder="把助手返回的完整代码块粘贴到这里"></textarea>') +
+    label('③ 粘贴助手回复', '<textarea name="reply" required rows="4" maxlength="60000" spellcheck="false" placeholder="在这里粘贴完整回复，先预览再使用"></textarea>') +
     '<p class="sub" role="status" id="clientNotice">正在准备书页…</p>' +
     '<div class="clientStep" id="clientFix" hidden><div class="row">' +
-      '<button type="button" class="chip" id="copyRepair">复制补充要求</button><span class="sub">发回原对话，再粘贴新的完整回复。</span></div>' +
-      '<details class="assistantDetails"><summary>查看补充要求</summary><textarea id="clientRepair" readonly rows="4"></textarea></details></div>', '预览讲稿')
+      '<button type="button" class="chip" id="copyRepair">复制修正要求</button>' +
+      '<button type="button" class="chip" id="usePlainReply">当作手写稿</button></div>' +
+      '<details class="assistantDetails"><summary>查看修正要求和格式说明</summary><textarea id="clientRepair" readonly rows="4"></textarea></details></div>', '预览讲稿')
   const status = $('#clientNotice')
   const submit = $('#dialogform button[type="submit"]')
   const fix = $('#clientFix')
-  const copyText = (field, message) => async () => {
+  const copyText = (field, message, done) => async e => {
+    const button = e.currentTarget
     try {
       await navigator.clipboard.writeText(field.value)
+      button.textContent = done
       status.textContent = message
     } catch {
       field.closest('details').open = true
@@ -1878,7 +1931,23 @@ async function openClientPage() {
       status.textContent = '已选中要求，请手动复制。'
     }
   }
-  $('#copyRepair').onclick = copyText($('#clientRepair'), '补充要求已复制，请发回刚才的对话。')
+  $('#copyRepair').onclick = copyText($('#clientRepair'), '修正要求已复制，请发回刚才的对话。', '已复制修正要求')
+  const reply = $('#dialogform [name=reply]')
+  if (resume) {
+    reply.value = resume.reply
+    if (resume.repair) {
+      $('#clientRepair').value = resume.repair
+      fix.hidden = false
+    }
+    modalDirty = true
+    reply.scrollIntoView({ block:'nearest' })
+  }
+  $('#usePlainReply').onclick = () => {
+    if (!sameClientPage(item)) return notice('原稿已变化，请保留回复并重新打开本页。')
+    const script = reply.value.trim()
+    if (!script || script.length > 4000) return notice('手写稿限 1 至 4000 字，请选出想读的部分。')
+    previewReply(item, reply.value, { script }, true, $('#clientRepair').value)
+  }
   submit.disabled = true
   $('#dialogform [name=reply]').oninput = () => {
     if (status.className !== 'clientError') return
@@ -1887,7 +1956,8 @@ async function openClientPage() {
     status.textContent = '预览后可以选择是否使用新讲稿。'
   }
   try {
-    const [image, { prompt }] = await Promise.all([
+    // 预览返回复用同一书页和讲读要求，避免重复取图或把旧回复应用到新页。
+    const [image, { prompt }] = item.context ??= await Promise.all([
       pageCanvas(book, idx).then(canvas => new Promise((resolve, reject) => {
         canvas.toBlob(blob => {
           canvas.width = canvas.height = 1
@@ -1908,19 +1978,29 @@ async function openClientPage() {
     const field = $('#clientPrompt'), copyPage = $('#copyPage'), copyPrompt = $('#copyPrompt')
     field.value = prompt
     copyPage.disabled = copyPrompt.disabled = submit.disabled = false
-    status.textContent = '由你在客户端发送。绘本搭子只在本机检查回复，不会自动替换原稿。'
+    status.textContent = resume?.repair ? '可以直接按手写稿预览，也可以换成助手的新回复。' :
+      '由你在客户端发送。绘本搭子只在本机检查回复，不会自动替换原稿。'
     copyPage.onclick = async () => {
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])
-        status.textContent = '书页已复制。先粘贴到客户端，再回来复制讲读要求。'
+        copyPage.textContent = '✓ 已复制书页'
+        status.textContent = '书页已复制。先粘贴到助手，再回来复制讲读要求。'
       } catch {
         status.textContent = '这台电脑无法直接复制图片。请点「保存书页图片」，再把图片添加到客户端。'
       }
     }
-    copyPrompt.onclick = copyText(field, '讲读要求已复制。请和书页一起发送，收到回复后粘贴到这里。')
+    copyPrompt.onclick = copyText(field, '讲读要求已复制。请和书页一起发送，收到回复后粘贴到这里。', '✓ 已复制要求')
   } catch {
     status.textContent = '无法准备书页或讲读要求，请检查本机服务和原图后重试。'
   }
+}
+
+function previewReply(item, reply, data, manual = false, repair = '') {
+  closeModal(true)
+  preview = { target:item.target, key:item.key, revision:item.revision, shelfId:item.shelfId,
+    data:{ ...data, teachLang:item.teachLang }, level:item.level, manual,
+    restore:() => openClientPage({ reply, item, repair }) }
+  showPreview()
 }
 
 async function previewClientPage(reply) {
@@ -1934,14 +2014,12 @@ async function previewClientPage(reply) {
     const { page } = await requestClientPage('preview', item, { reply })
     if (clientDraft !== item || input.value !== reply) return
     if (!sameClientPage(item)) return stale()
-    closeModal(true)
-    preview = { target: item.target, key: item.key, revision: item.revision, shelfId: item.shelfId,
-      data: { ...page, teachLang: item.teachLang }, level: item.level }
-    showPreview()
+    previewReply(item, reply, page)
   } catch (e) {
     if (clientDraft !== item || input.value !== reply) return
     const status = $('#clientNotice')
-    status.textContent = e instanceof TypeError ? '无法连接本机服务。请保留回复，稍后再试。' : e.message
+    status.textContent = e.repair ? '没能识别讲稿。可以复制修正要求发回原对话，或把这段文字当作手写稿预览。' :
+      e instanceof TypeError ? '无法连接本机服务。请保留回复，稍后再试。' : e.message
     status.className = 'clientError'
     $('#clientRepair').value = e.repair || ''
     $('#clientFix').hidden = !e.repair
@@ -2029,6 +2107,14 @@ function showPreview() {
     setPage(i)
     render(true)
   }
+  if (preview.manual) {
+    popup('preview', '第 ' + (i+1) + ' 页 · 手写稿预览',
+      '<div class="compare"><small>当前讲稿</small><p>' + esc(page().line || '未填写') +
+      '</p><h3>手写稿</h3><p>' + esc(v.script) + '</p></div>' +
+      '<p class="sub">只替换本页讲稿正文，保留绘本原文、笔记和互动。取消可继续编辑回复。</p>',
+      '使用手写稿', true)
+    return
+  }
   const currentOriginal = page().original || ''
   const origChanged = Boolean(currentOriginal && currentOriginal.trim() !== (v.original || '').trim())
   popup(
@@ -2079,6 +2165,13 @@ async function applyPage() {
   const keepOrig = Boolean($('#keepOrigCheck')?.checked)
   const currentOriginal = page().original || ''
   remember()
+  if (preview.manual) {
+    change({ text:data.script })
+    closeModal(true)
+    render()
+    if (await save(true)) notice('手写稿已保存，可撤销。')
+    return
+  }
   const rewritten = fromModel(data)
   if (keepOrig) rewritten.original = currentOriginal
   change({
