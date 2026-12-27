@@ -82,7 +82,7 @@ export async function loginBuddy(exe, signal) {
     const send = (id, method, params) => proc.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
     send(1, 'initialize', {
       protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'storybook-studio', version: '1.4.0' },
+      clientInfo: { name: 'storybook-studio', version: '1.5.0' },
     })
     let requested = false
     for await (const line of lines) {
