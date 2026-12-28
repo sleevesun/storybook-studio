@@ -1,6 +1,11 @@
 {
   "name": "storybook-studio",
-  "version": "1.5.0",
+  "version": "1.6.0",
+  "releaseNotes": [
+    "米娅和小狗、小熊和小兔各有 8 本故事，绘本馆可以按系列找书了。",
+    "修正了红袜子的位置、泰迪的耳朵和米娅发夹的方向。",
+    "桌面版会提醒你有新版本，下载后可在工作台里重启安装。"
+  ],
   "private": true,
   "type": "module",
   "engines": {

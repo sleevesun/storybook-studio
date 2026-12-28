@@ -148,6 +148,9 @@ export function createSpeechService(
     configure,
     check,
     speak,
+    get busy() {
+      return busy.size > 0 || Object.values(runtime.status()).some(pack => pack.running)
+    },
     get revision() {
       return revision
     },

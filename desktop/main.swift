@@ -167,7 +167,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
                     "https_proxy", "http_proxy", "no_proxy",
                     "ALL_PROXY", "all_proxy", "WSS_PROXY", "wss_proxy",
-                    "NODE_EXTRA_CA_CERTS",
+                    "NODE_EXTRA_CA_CERTS", "STUDIO_UPDATE_RETURN",
                 ].contains($0.key)
             }
             env["STUDIO_DESKTOP"] = "yes"
@@ -192,9 +192,14 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                     self?.writeLog(data)
                 }
             }
-            backend.terminationHandler = { [weak self] _ in
+            backend.terminationHandler = { [weak self] process in
                 DispatchQueue.main.async {
                     guard let self = self, !self.closing else { return }
+                    if process.terminationReason == .exit && process.terminationStatus == 42 {
+                        self.closing = true
+                        NSApp.terminate(nil)
+                        return
+                    }
                     self.fail("本机服务已退出，请查看 ~/Library/Logs/绘本搭子.log 或重新打开应用。")
                 }
             }
@@ -234,6 +239,12 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     func fail(_ message: String) {
         guard !closing else { return }
         closing = true
+        if web == nil, let receipt = ProcessInfo.processInfo.environment["STUDIO_UPDATE_RETURN"],
+           receipt.hasPrefix(".studio-update-"), !receipt.hasSuffix("-failed") {
+            // 切换后第一次启动失败，由更新程序恢复原版，不让弹窗阻塞回退。
+            NSApp.terminate(nil)
+            return
+        }
         let a = NSAlert()
         a.messageText = "无法打开绘本搭子"
         a.informativeText = message
@@ -248,9 +259,11 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     ) {
         if nav.navigationType == .linkActivated, let url = nav.request.url,
            [
+               "https://huiben.chordsun.com/",
                "https://www.workbuddy.cn/",
                "https://www.doubao.com/work",
                "https://www.codebuddy.cn/docs/cli/installation",
+               "https://opencode.ai/docs/console/models/",
                "https://developers.openai.com/codex/cli/",
                "https://antigravity.google/docs/getting-started/?tab=cli",
                "https://www.npmjs.com/package/@bytedance/doubao-cli"
@@ -351,6 +364,9 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         try? logHandle?.close()
     }
 
+    @objc func checkForUpdates() {
+        web?.evaluateJavaScript("openUpdates()")
+    }
     @objc func preferences() { web?.evaluateJavaScript("if(!document.querySelector('dialog').open)settings('model')") }
     @objc func openLan() { web?.evaluateJavaScript("if(!document.querySelector('dialog').open)settings('library')") }
     @objc func reveal() { web?.evaluateJavaScript("revealShelfFolder()") }
@@ -366,6 +382,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         }
         let app = menu("绘本搭子")
         app.addItem(withTitle: "关于绘本搭子", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(withTitle: "设置…", action: #selector(preferences), keyEquivalent: ",").target = self
         app.addItem(withTitle: "手机和平板陪读…", action: #selector(openLan), keyEquivalent: "l").target = self
         app.addItem(withTitle: "在访达中打开书库", action: #selector(reveal), keyEquivalent: "").target = self

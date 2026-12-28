@@ -11,13 +11,14 @@ const registry = 'https://huiben.chordsun.com'
 const name = 'huibendazi'
 const entry = 'cli/huibendazi.mjs'
 
-export async function buildCli(output, { version, engines }) {
+export async function buildCli(output, { version, engines, studio }) {
   const stage = await mkdtemp(join(tmpdir(), 'huibendazi-'))
   try {
     const manifest = { name, version, private: true, type: 'module', engines, bin: { [name]: entry } }
     await writeFile(join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
     const files = await readFile(join(root, 'desktop/resources.txt'), 'utf8')
     for (const file of [entry, 'desktop/launch.mjs', ...files.trim().split(/\r?\n/)]) {
+      if (file === 'package.json' || file === 'desktop/install-update.mjs') continue
       const target = join(stage, file)
       await mkdir(dirname(target), { recursive: true })
       await copyFile(join(root, file), target)
@@ -41,7 +42,7 @@ export async function buildCli(output, { version, engines }) {
       tarball: registry + '/releases/cli/' + filename,
       integrity: 'sha512-' + createHash('sha512').update(bytes).digest('base64'),
     }
-    const index = { name, 'dist-tags': { latest: version }, versions: { [version]: { ...manifest, dist } } }
+    const index = { name, studio, 'dist-tags': { latest: version }, versions: { [version]: { ...manifest, dist } } }
     await writeFile(join(output, name), JSON.stringify(index) + '\n')
     return { registry, command: name, cliChecksum: dist.tarball + '.sha256' }
   } finally {

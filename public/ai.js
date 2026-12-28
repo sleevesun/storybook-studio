@@ -495,7 +495,7 @@ function capturePrep() {
   const draft = Object.fromEntries(new FormData(form))
   const kind = panel, target = kind === 'adjust' ? book : books[+draft.book], scope = shelfId
   const pageIndex = idx
-  return () => {
+  const restore = () => {
     if (scope !== shelfId || !books.includes(target) || (kind === 'adjust' && (book !== target || idx !== pageIndex))) return
     if (kind === 'plan') prepPlan(books.indexOf(target))
     if (kind === 'adjust') adjust()
@@ -508,6 +508,8 @@ function capturePrep() {
     if (fields.talk) fields.talk.checked = !!draft.talk
     $('#dialogform button[type="submit"]')?.focus()
   }
+  restore.dirty = form.prepInitial !== JSON.stringify(draft)
+  return restore
 }
 
 function listSystemVoices() {
@@ -572,13 +574,14 @@ async function settings(initialTab = 'model') {
   if (modal.open) closeModal(true)
   returnToPrep = restore
   const localHost = provider.isLocal !== false
-  let activeTab = !localHost ? 'audio' : ['model', 'audio', 'library'].includes(initialTab) ? initialTab : 'model'
+  let activeTab = !localHost ? 'audio' : ['model', 'audio', 'library', 'updates'].includes(initialTab) ? initialTab : 'model'
 
   const tabItems = localHost
     ? [
         ['model', 'Sparkles', '备课助手'],
         ['audio', 'Volume2', '语音与外观'],
         ['library', 'QrCode', '书库与陪读'],
+        ['updates', 'RefreshCw', '软件更新'],
       ]
     : []
 
@@ -593,7 +596,8 @@ async function settings(initialTab = 'model') {
       .join('')}</div>
      <div id="stab-model" class="stabPane" ${activeTab === 'model' ? '' : 'hidden'}></div>
      <div id="stab-audio" class="stabPane" ${activeTab === 'audio' ? '' : 'hidden'}></div>
-     <div id="stab-library" class="stabPane" ${activeTab === 'library' ? '' : 'hidden'}></div>`,
+     <div id="stab-library" class="stabPane" ${activeTab === 'library' ? '' : 'hidden'}></div>
+     ${localHost ? '<div id="stab-updates" class="stabPane" ' + (activeTab === 'updates' ? '' : 'hidden') + '></div>' : ''}`,
     null,
     true,
   )
@@ -609,7 +613,7 @@ async function settings(initialTab = 'model') {
       b.setAttribute('aria-selected', String(on))
       b.tabIndex = on ? 0 : -1
     }
-    for (const pid of ['model', 'audio', 'library']) {
+    for (const [pid] of tabItems) {
       const el = $('#stab-' + pid)
       if (el) el.hidden = pid !== id
     }
@@ -618,6 +622,8 @@ async function settings(initialTab = 'model') {
       startScan = null
     }
     if (id === 'library') loadLan?.()
+    if (id === 'updates') syncUpdates()
+    else $('#restartWarning')?.remove()
   }
   tabBtns.forEach((b, index) => {
     const id = b.dataset.stab
@@ -1703,6 +1709,8 @@ async function settings(initialTab = 'model') {
       }
     }
     if (activeTab === 'library') loadLan()
+    paintUpdates()
+    if (activeTab === 'updates') syncUpdates()
 
     $('#revealShelf').onclick = () => revealShelfFolder().catch((e) => notice(e.message))
 

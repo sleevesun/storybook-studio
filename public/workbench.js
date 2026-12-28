@@ -2,7 +2,7 @@
 const pressed = (yes) => `aria-pressed="${!!yes}"`
 const tool = (act, symbol, title, cl = '', size = 20, extra = '') =>
   btn(act, icon(symbol, size), 'icon-btn ' + cl, title, extra)
-const bookMark = (b) => (b.id === 'bear' ? storyArt.umbrella : b.id === 'sock' ? storyArt.redSock : storyArt.sun)
+const bookMark = (b) => storyArt.bookMarks[b.id] || storyArt.sun
 const pageName = (i, b = book) =>
   edit(i, b).title || edit(i, b).rewrite?.title || b.pages[i]?.title || `第 ${i + 1} 页`
 const pictureName = (i = idx, b = book) => !b.pages[i]?.src && stateTools.sampleImages[b.id]?.[i]
@@ -45,6 +45,7 @@ function renderHeader() {
     <nav aria-label="主导航">${nav}</nav>
     <div class="utilities">
       <span id="jobSlot">${jobBadge()}</span>
+      ${provider.isLocal ? '<span id="versionSlot">' + updateBadge() + '</span>' : ''}
       ${serviceButton()}
       ${provider.isLocal ? tool('lan', 'QrCode', '手机和平板陪读', 'lanBtn') : ''}
       ${tool('settings', 'Settings', '设置', 'settings')}
@@ -208,11 +209,22 @@ function manageShelfBook(i) {
   )
 }
 
+let libraryFilter = 'all'
 function library() {
+  const series = { mia: '米娅和小狗', forest: '小熊和小兔' }
+  const mine = books.filter(b => b.custom)
+  const samples = books.filter(b => !b.custom)
+  const filters = [['all', '全部'], ...(mine.length ? [['mine','我导入的']] : []), ...Object.entries(series)]
+  if (!filters.some(([id]) => id === libraryFilter)) libraryFilter = 'all'
+  const visible = libraryFilter === 'all' ? [...mine, ...samples] : libraryFilter === 'mine' ? mine :
+    samples.filter(b => b.series === libraryFilter)
   return `<section class="library"><div class="shelf-title"><h1>我的绘本馆</h1>
     ${provider.isLocal ? primary('upload', '添加绘本', 'Plus') : ''}</div>
-    <div class="shelves">${books
-      .map((b, i) => {
+    <div class="shelf-filters" role="group" aria-label="筛选绘本">${filters.map(([id, label]) =>
+      btn('series:' + id, label, '', '', pressed(libraryFilter === id))).join('')}</div>
+    <div class="shelves">${visible
+      .map((b, order) => {
+        const i = books.indexOf(b)
         const count = readCountFor(b.id)
         const resume = positionOf(b) > 0
         const status = unsaved.has(b.id)
@@ -223,10 +235,10 @@ function library() {
               ? `上次读到第 ${positionOf(b) + 1} 页`
               : b.custom
                 ? '已导入'
-                : '示例绘本'
+                : '示例绘本 · 第 ' + (samples.filter(x => x.series === b.series).indexOf(b) + 1) + ' 集'
         const cover = Math.max(0, Math.min(Number(b.cover) || 0, b.pages.length - 1))
         return `<article class="shelf">
-        <label class="cover" for="prepare-${i}" title="打开《${esc(b.name)}》">${pageImage(b, cover, '', i < 3)}<span class="shelf-arrow">${icon('ArrowUpRight', 21)}</span></label>
+        <label class="cover" for="prepare-${i}" title="打开《${esc(b.name)}》">${pageImage(b, cover, '', order < 3)}<span class="shelf-arrow">${icon('ArrowUpRight', 21)}</span></label>
         <div class="book-desc"><div class="row-between"><h2><label class="book-name" for="prepare-${i}">${esc(b.name)}</label></h2>${bookMark(b)}</div>
           <p>${esc(b.lang)}绘本 · ${b.pages.length} 页 · ${status}${count ? ' · 共读 ' + count + ' 次' : ''}</p>
           <div class="shelf-actions">
@@ -256,6 +268,14 @@ function artLabels(index = pointed) {
 function pins() {
   // 一些画面中有重叠的物件，数字放在不相互遮挡的位置，指图圈仍按原区域绘制。
   const positions = {
+    train1: [[50, 70], [27, 23], [82, 62], [66, 80]],
+    train2: [[28, 46], [29, 65], [57, 26]],
+    train3: [[41, 57], [21, 51], [83, 68], [65, 86]],
+    train5: [[20, 66], [9, 43], [26, 47], [50, 74], [74, 65]],
+    train6: [[76, 63], [52, 80], [36, 25], [67, 79], [78, 13]],
+    leaf1: [[71, 39], [30, 79], [49, 69], [33, 28]],
+    leaf2: [[23, 63], [85, 51], [44, 41]],
+    leaf4: [[78, 58], [81, 28], [18, 24], [35, 30], [67, 42]],
     bear1: [
       [87, 65],
       [80, 46],
@@ -275,9 +295,9 @@ function pins() {
     ],
     hero: [
       [82, 43],
-      [90, 87],
+      [86, 86],
       [70, 80],
-      [52, 53],
+      [49, 54],
     ],
     sock4: [[74, 48], [65, 79], [85, 70], null],
     sock5: [
@@ -296,7 +316,7 @@ function pins() {
         `<span>${i + 1}</span>`,
         'pin',
         `第 ${i + 1} 个，指认 ${en}，${cn}`,
-        `style="left:${x}%;top:${y}%"`
+        `data-anchor="${x},${y}" style="left:${x}%;top:${y}%"`
       )
     })
     .join('')
@@ -328,11 +348,43 @@ function showTarget(n, commit = false) {
       .querySelectorAll('.word')
       .forEach((el) => el.setAttribute('aria-pressed', String(+el.dataset.do.split(':')[1] === n)))
 }
+// 只挪动编号，不改变单词对应的指图范围。小屏幕还要给页码和工具按钮留位置。
+function placePins() {
+  const area = $('.artframe .pins')
+  if (!area?.offsetWidth || !showPins) return
+  const { offsetWidth: width, offsetHeight: height } = area
+  const avoid = Array.from(area.parentElement.querySelectorAll('.place,.pic-tools'), el =>
+    [el.offsetLeft, el.offsetTop, el.offsetLeft + el.offsetWidth, el.offsetTop + el.offsetHeight])
+  const placed = []
+  for (const pin of area.children) {
+    const [px, py] = pin.dataset.anchor.split(',').map(Number)
+    const x = px * width / 100, y = py * height / 100
+    let best = null
+    // 由近及远，优先放在原图物件上。
+    for (let d = 0; d < 100 && !best; d += 6) {
+      for (let a = 0; a < 16; a++) {
+        const left = x + Math.cos(a * Math.PI / 8) * d
+        const top = y + Math.sin(a * Math.PI / 8) * d
+        if (left < 21 || left > width - 21 || top < 21 || top > height - 21) continue
+        if (avoid.some(([l,t,r,b]) => left > l-22 && left < r+22 && top > t-22 && top < b+22)) continue
+        if (placed.some(([u,v]) => Math.hypot(left-u,top-v) < 44)) continue
+        best = [left, top]
+        break
+      }
+    }
+    const hit = best || [x,y]
+    placed.push(hit)
+    pin.style.left = hit[0] + 'px'
+    pin.style.top = hit[1] + 'px'
+  }
+}
+
 function setPins(visible) {
   showPins = visible
   showTarget(-1, true)
   const overlay = $('.pins')
   if (overlay) overlay.innerHTML = visible ? pins() : ''
+  if (visible) placePins()
   $('[data-do="pins"]')?.setAttribute('aria-pressed', String(visible))
 }
 function pointWord(n) {
@@ -943,12 +995,7 @@ function readingOptions() {
       '<h3>字号</h3>' +
       optionChips(
         'font',
-        [
-          [0.85, '小'],
-          [1, '标准'],
-          [1.2, '大'],
-          [1.4, '特大'],
-        ],
+        stateTools.fontOptions,
         state.font
       )) +
       '<div class="read-switches">' +
@@ -1036,6 +1083,7 @@ function bindWorkbench() {
     requestScenes()
     if (view === 'work' && variant === 'A') alignPage()
     if (view === 'read') scrollCaption()
+    if (showPins) placePins()
   })
   root.addEventListener('pointerover', (e) => {
     if (e.pointerType !== 'mouse') return
@@ -1206,12 +1254,11 @@ function editFieldInput(field) {
   } else field.dataset.typed = 'true'
   fitEditorField(field)
 }
-function readEditedLines(f, target) {
+function readEditedLines(f, prior) {
   const rows = document.querySelectorAll('.edit-line')
   if (!rows.length) return true
   const text = [],
     translations = []
-  const prior = edit(target).translations
   for (const row of rows) {
     const en = row.querySelector('[name=text]'),
       meaning = row.querySelector('[name=zh]')

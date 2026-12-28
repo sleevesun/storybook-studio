@@ -55,7 +55,11 @@ jobs:
               } catch { Start-Sleep -Milliseconds 400 }
             }
             if ($status.app -ne 'storybook-studio' -or !$status.isLocal) { throw '本机工作台未就绪' }
-            if ((Invoke-WebRequest "$url/images/bear3.jpg" -NoProxy).StatusCode -ne 200) { throw '无法读取样书' }
+            $expected = (Get-Content -Raw -Encoding UTF8 'package.json' | ConvertFrom-Json).version
+            if ($status.updates.channel -ne 'desktop' -or $status.updates.current -ne $expected) { throw '未加载对应版本的桌面更新程序' }
+            foreach ($file in 'images/bear3.jpg','images/echo4.jpg','episodes.js','updates.js') {
+              if ((Invoke-WebRequest "$url/$file" -NoProxy).StatusCode -ne 200) { throw "无法读取 $file" }
+            }
           } finally {
             $proc.StandardInput.Close()
             if (!$proc.WaitForExit(12000) -or $proc.ExitCode -ne 0) { throw '启动器未正常退出' }

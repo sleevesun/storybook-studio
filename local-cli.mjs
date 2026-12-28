@@ -1,3 +1,4 @@
+import app from './package.json' with { type: 'json' }
 import { spawn, execFile } from 'node:child_process'
 import { mkdtemp, writeFile, readFile, realpath } from 'node:fs/promises'
 import { connect } from 'node:net'
@@ -409,7 +410,7 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
     const init = await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'storybook-studio', version: '1.5.0' },
+      clientInfo: { name: 'storybook-studio', version: app.version },
     })
     const transport = id === 'doubao' ? doubaoImageTransport(init) :
       init.agentCapabilities?.promptCapabilities?.image === true ? 'inline' : null

@@ -85,8 +85,10 @@ xattr -cr "$app"
 codesign --verify "$mac/node" || codesign -s - "$mac/node"
 codesign -s - "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$stage/绘本搭子-macOS.zip"
+# 归档标明中文路径使用 UTF-8，避免第三方解压工具将应用名称读成乱码。
+(cd "$stage" && /usr/bin/python3 -m zipfile -c 绘本搭子-macOS.zip 绘本搭子.app)
 ditto -x -k "$stage/绘本搭子-macOS.zip" "$stage/check"
+[[ -x "$stage/check/绘本搭子.app/Contents/MacOS/Reader" && -x "$stage/check/绘本搭子.app/Contents/MacOS/node" ]]
 codesign --verify --deep --strict "$stage/check/绘本搭子.app"
 if [[ -e "$target" ]]; then mv "$target" "$stage/previous"; fi
 ditto --norsrc --noextattr --noacl "$app" "$target"

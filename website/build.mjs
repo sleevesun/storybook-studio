@@ -6,7 +6,7 @@ import { buildCli } from './cli.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const root = resolve(here, '..')
-const { version, engines } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+const { version, engines, releaseNotes } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('请使用正式版版本号。')
 const tag = 'v' + version
 const source = resolve(process.argv[2] || join(root, 'dist', tag))
@@ -22,6 +22,7 @@ const packages = {
 }
 const values = { tag, notes: release + '/tag/' + tag }
 const verified = []
+const assets = {}
 const dist = join(root, 'dist')
 await mkdir(dist, { recursive: true })
 const output = await mkdtemp(join(dist, 'website-' + tag + '-'))
@@ -34,12 +35,13 @@ for (const [key, platform] of Object.entries(packages)) {
   if (!sums.split(/\r?\n/).includes(checksum)) throw Error('校验未通过，停止构建：' + name)
   await writeFile(join(destination, name), bytes)
   verified.push(checksum)
+  assets[platform] = { bytes: bytes.length, sha256: checksum.slice(0, 64) }
   values[key] = 'releases/' + tag + '/' + name
   values[key + 'GitHub'] = release + '/download/' + tag + '/' + name
   values[key + 'Size'] = (bytes.length / 1e6).toFixed(1) + ' MB'
 }
 await writeFile(join(destination, 'SHA256SUMS.txt'), verified.join('\n') + '\n')
-Object.assign(values, await buildCli(output, { version, engines }))
+Object.assign(values, await buildCli(output, { version, engines, studio: { version, notes: releaseNotes, assets } }))
 await mkdir(join(output, 'assets'))
 for (const name of [
   'site.css',

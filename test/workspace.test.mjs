@@ -10,6 +10,11 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { studio } from '../server.mjs'
 import { ServiceError } from '../catalog.mjs'
+import { sampleImages } from '../public/state.mjs'
+
+const sampleIds = Object.keys(sampleImages)
+const firstLocal = sampleIds.length
+const secondLocal = firstLocal + 1
 
 const jpeg = await readFile(new URL('../public/images/bear1.jpg', import.meta.url))
 // 给同一张 JPEG 添加注释段，模拟浏览器重复导出时二进制不同，画面相同。
@@ -144,7 +149,7 @@ test('档案只在保存时切换，取消新增、切换和移除不改变整�
   assert.equal(w.run('state.profiles.length'), 1)
   await w.click('forceclose')
   const fresh = await client()
-  await fresh.click('plan:2')
+  await fresh.click(`plan:${firstLocal}`)
   assert.match(fresh.elements['#modal'].innerHTML, /给 测试 · 7 岁/)
   await fresh.click('close')
   await fresh.click('profile')
@@ -275,13 +280,39 @@ test('连读停在空白页，可以从下一段讲稿继续，手机不提供�
   assert.match(elements['#app'].innerHTML, /从第 3 页继续朗读/)
   await run('flushState()')
   const phone = await client(null, { phone:true })
-  await phone.click('readbook:2')
+  await phone.click(`readbook:${firstLocal}`)
   assert.match(phone.elements['#app'].innerHTML, /在电脑上补充讲稿/)
   assert.doesNotMatch(phone.elements['#app'].innerHTML, /手写本页|生成整本讲稿/)
   await click('continueat:2')
   assert.equal(played.at(-1).text, 'Old line 2.')
   assert.equal(run('continuous'), true)
   await click('exit')
+  await run('flushState()')
+})
+
+test('按系列找书时保留书本标识和进度，导入的书单独列出', async t => {
+  const { client } = await workspace(t)
+  const { click, run, elements } = await client()
+  const listing = () => [...elements['#app'].innerHTML.matchAll(/data-do="readbook:(\d+)"/g)].map(m => +m[1])
+  await click('library')
+  assert.deepEqual(listing().slice(0,2), [firstLocal,secondLocal])
+  await click('series:mine')
+  assert.deepEqual(listing(), [firstLocal,secondLocal])
+  for (const [series,last] of [['mia','shadow'],['forest','echo']]) {
+    await click('series:' + series)
+    const indexes = listing()
+    assert.equal(indexes.length,8)
+    for (const i of indexes) assert.equal(run('books[' + i + '].series'),series)
+    await click('readbook:' + indexes.at(-1))
+    assert.equal(run('book.id'),last)
+    await click('next')
+    await click('exit')
+    assert.deepEqual(listing(),indexes)
+    await click('book:' + indexes.at(-1))
+    assert.equal(run('book.id'),last)
+    assert.equal(run('idx'),1)
+    await click('library')
+  }
   await run('flushState()')
 })
 
@@ -308,6 +339,63 @@ test('样书初始没有虚构进度，打开已有样书不重复添加或触�
   await next.click('restart:0')
   assert.equal(next.run('idx'), 0)
   assert.equal(calls.length, 0)
+  await next.run('flushState()')
+})
+
+test('内置书只改提醒仍可换难度，改写正文后恢复原稿保留本页笔记，也可以撤销', async t => {
+  const { client } = await workspace(t)
+  const w = await client()
+  await w.click('sample:0')
+  w.run("change({ note:'睡前再讲一次', level:1 })")
+  const original = w.run('page().line')
+  await w.click('edit')
+  await w.submit({ text:original, original:w.run('page().original'), hint:'先找小狗' })
+  await w.run('flushState()')
+  const next = await client(null, { title:w.run('book.name') })
+  assert.equal(next.run('page().hint'), '先找小狗')
+  assert.equal(next.run('canUseSampleLevels(page())'), true)
+  assert.equal(next.run('edit().text'), undefined)
+  await next.click('edit')
+  await next.submit({ text:'A new line.', hint:'先找小狗' })
+  assert.equal(next.run('canUseSampleLevels(page())'), false)
+  assert.match(next.run('toolbox()'), /恢复原稿/)
+  await next.click('resetpage')
+  assert.equal(next.run('page().line'), original)
+  assert.equal(next.run('edit().note'), '睡前再讲一次')
+  assert.equal(next.run('canUseSampleLevels(page())'), true)
+  await next.click('undo')
+  assert.equal(next.run('page().line'), 'A new line.')
+  await next.run('flushState()')
+})
+
+test('内置书各档译文独立保存，换难度编辑提醒或译文不会覆盖别档，恢复原稿清除手改译文', async t => {
+  const { client } = await workspace(t)
+  const w = await client()
+  await w.click('sample:0')
+  const editTranslation = async (level, zh) => {
+    await w.click('level:' + level)
+    await w.click('edit')
+    const text = w.run('page().line')
+    const line = w.run('stateTools.scriptLines(page().line)[0]')
+    await w.submit({ text, translations:[{ text:line, zh }], hint:'记得提问' })
+  }
+  await editTranslation(1, '基础译文')
+  await w.click('level:2')
+  assert.notEqual(w.run('page().coach.lines[0].zh'), '基础译文')
+  await w.click('edit')
+  await w.submit({ text:w.run('page().line'), hint:'换个提醒' })
+  await editTranslation(2, '进阶译文')
+  await w.run('flushState()')
+  const next = await client(null, { title:w.run('book.name') })
+  for (const [level, expected] of [[1,'基础译文'], [2,'进阶译文']]) {
+    await next.click('level:' + level)
+    assert.equal(next.run('page().coach.lines[0].zh'), expected)
+    assert.equal(next.run('canUseSampleLevels(page())'), true)
+  }
+  await next.click('resetpage')
+  assert.notEqual(next.run('page().coach.lines[0].zh'), '进阶译文')
+  await next.click('level:1')
+  assert.notEqual(next.run('page().coach.lines[0].zh'), '基础译文')
   await next.run('flushState()')
 })
 
@@ -349,7 +437,7 @@ test('手机配对后直达绘本馆，滑动翻页同步到电脑，竖滚和�
   assert.match(elements['#app'].innerHTML, /查看讲稿/)
   assert.doesNotMatch(elements['#app'].innerHTML, /打开备课|选择备课助手|备课台/)
   assert.doesNotMatch(elements['#app'].innerHTML, /data-do="(?:upload|lan|delbook:\d+)"/)
-  await click('readbook:2')
+  await click(`readbook:${firstLocal}`)
   const start = () => touches.touchstart({ touches: [{ clientX: 230, clientY: 120 }], target: { closest: () => true } })
   const end = y => touches.touchend({ changedTouches: [{ clientX: 45, clientY: y }], cancelable: false })
   start()
@@ -414,7 +502,7 @@ test('手机写笔记时首次断网，重试遇到电脑更新时恢复连接�
   const { client, faults, shelf } = await workspace(t)
   const desktop = await client()
   const { run, click, elements } = await client(null, { phone:true })
-  await click('book:2')
+  await click(`book:${firstLocal}`)
   await run('flushState()')
   faults.offline = true
   assert.equal(await run('change({note:"手机笔记"}); flushState()'), false)
@@ -477,14 +565,14 @@ test('调页保持封面、笔记、讲稿和阅读位置，切换空书库不�
   assert.equal(run('state.age'), 7)
   assert.equal(run('variant'), 'C')
   run('change({note:"belongs to A",text:"A changed"})')
-  await click('manage:2')
+  await click(`manage:${firstLocal}`)
   await click('mdown:0')
   await submit()
   assert.equal(run('idx'), 1)
   assert.equal(run('page(1).note'), 'belongs to A')
   assert.equal(run('page(1).line'), 'A changed')
   assert.equal(run('page(0).note'), undefined)
-  await click('manage:2')
+  await click(`manage:${firstLocal}`)
   await click('mdel:0')
   await submit()
   assert.equal(run('book.cover'), 1)
@@ -495,7 +583,7 @@ test('调页保持封面、笔记、讲稿和阅读位置，切换空书库不�
   await click('book:0')
   await run('flushState()')
   assert.equal(run('state.age'), 3)
-  assert.equal(run('books.length'), 2)
+  assert.equal(run('books.length'), sampleIds.length)
   assert.equal(Object.keys((await shelf.readState()).edits || {}).length, 0)
 })
 
@@ -508,7 +596,7 @@ test('后台单页生成时切换绘本，预览与应用只命中原目标页',
   const task = run('prepareBook(book,{level:"auto"},true)')
   await ready.promise
   await click('bgjob')
-  await click('book:3')
+  await click(`book:${secondLocal}`)
   await click('next')
   finish.resolve()
   await task
@@ -522,7 +610,7 @@ test('后台单页生成时切换绘本，预览与应用只命中原目标页',
   await submit()
   assert.equal(run('page().line'), 'New line 1.')
   assert.equal(run('page().original'), 'original 0')
-  assert.equal(run('page(1,books[3]).line'), 'Old line 1.')
+  assert.equal(run(`page(1,books[${secondLocal}]).line`), 'Old line 1.')
 })
 
 const whole = 'prepareBook(book,{level:"auto",style:"story"})'
@@ -540,7 +628,7 @@ test('免费试用中途限流时保留试讲和已存批次，等待结束后�
   faults.limitAt = 5
   faults.limit = freeRateLimit({ status: 429, type: 'provider.free-limit', retryAfterMs: 60000 }, now)
   const first = await client()
-  await first.click('plan:2')
+  await first.click(`plan:${firstLocal}`)
   assert.match(first.elements['#modal'].innerHTML, /全书分 3 批.*免费额度/)
   await first.run(whole)
   const partial = await shelf.getBook('local-101')
@@ -554,7 +642,7 @@ test('免费试用中途限流时保留试讲和已存批次，等待结束后�
   assert.equal(status.freeLimit.retryAt, now + 60000)
   calls.length = 0
   const next = await client()
-  await next.click('plan:2')
+  await next.click(`plan:${firstLocal}`)
   assert.match(next.elements['#modal'].innerHTML, /免费额度已用完/)
   await next.run(resume)
   assert.deepEqual(calls, [])
@@ -587,14 +675,14 @@ test('正式备课遇到豆包额度用完时保留讲稿，展示恢复时间�
 test('提交之前另一扇工作台更换了助手时，先返回助手设置，不读书页也不发起生成', async t => {
   const { client, fetchLocal, calls } = await workspace(t)
   const { run, click, submit } = await client()
-  await click('plan:2')
+  await click(`plan:${firstLocal}`)
   run(`var checkedBeforeSending = []
     imageForModel = async () => { checkedBeforeSending.push('read'); return sample }
     settings = tab => checkedBeforeSending.push(tab + ':' + panel)`)
   const switched = await fetchLocal('/api/provider', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider: 'buddy', model: 'other', skipVerify: true }) })
   assert.equal(switched.status, 200)
-  await submit({ book: '2', level: 'auto', style: 'story', preference: '保留讲法' })
+  await submit({ book: String(firstLocal), level: 'auto', style: 'story', preference: '保留讲法' })
   assert.equal(run('checkedBeforeSending.join()'), 'model:plan')
   assert.deepEqual(calls, [])
 })
@@ -652,7 +740,7 @@ test('书库原图未变时允许 JPEG 编码差异，替换同名原图后禁�
   assert.equal((await shelf.getBook('local-101')).prepResume, undefined)
 })
 
-for (const id of ['sock', 'bear']) {
+for (const id of sampleIds) {
   test('示例书 ' + id + ' 在刷新后能跳过已备好的页，浏览器重新编码不影响续跑', async t => {
     const { client, shelf, faults, calls } = await workspace(t)
     const first = await client()
@@ -1215,7 +1303,7 @@ test('书库被其他窗口切换，笔记可复制，取消或载入失败时�
   await run('readShelf = readOriginal')
   await click('confirmreload')
   assert.equal(run('view'), 'library')
-  assert.equal(run('books.length'), 2)
+  assert.equal(run('books.length'), sampleIds.length)
   assert.equal(run('saveStatus'), 'saved')
   assert.deepEqual(await shelf.readState(), {})
 })
@@ -1245,9 +1333,9 @@ test('旧书补充中断后只重试缺页，保留手写原稿、书签、笔�
   await click('close')
   await run('setPage(1);flushState()')
   faults.failLast=true
-  await click('assist:2')
+  await click(`assist:${firstLocal}`)
   assert.equal(run('panel'),'assist')
-  await submit({book:'2'})
+  await submit({book:String(firstLocal)})
   assert.equal(run('panel'),'failed')
   assert.deepEqual(calls,[['hy4std','assist',1,2],['hy4std','assist',3,4]])
   assert.equal((await shelf.getBook('local-101')).pages[0].script,'Old line 0.')
@@ -1260,8 +1348,8 @@ test('旧书补充中断后只重试缺页，保留手写原稿、书签、笔�
   calls.length=0
   faults.failLast=false
   assert.equal(again.run('idx'),1)
-  await again.click('assist:2')
-  await again.submit({book:'2'})
+  await again.click(`assist:${firstLocal}`)
+  await again.submit({book:String(firstLocal)})
   assert.deepEqual(calls,[['hy4std','assist',3,4]])
   assert.equal(again.run('assistPages(book).length'),0)
   assert.equal(again.run('page(0).note'),'private note')
@@ -1275,8 +1363,8 @@ test('补充后保留已有互动，主动删除的接话在刷新、改稿、�
   const {client,calls}=await workspace(t)
   const w=await client()
   const add=async()=>{
-    await w.click('assist:2:0')
-    await w.submit({book:'2',only:'0'})
+    await w.click(`assist:${firstLocal}:0`)
+    await w.submit({book:String(firstLocal),only:'0'})
     assert.equal(w.run('stateTools.needsSupport(page())'),false)
   }
   await w.run('change({text:"Hi!\\nLook at that.",question:"",yes:"",no:"",bridge:""});flushState()')
@@ -1303,16 +1391,16 @@ test('补充后保留已有互动，主动删除的接话在刷新、改稿、�
   assert.doesNotMatch(cleared.run('JSON.stringify(stateTools.handout(book,state)[1])'),/邀请孩子|A bear\?/)
   await cleared.click('edit')
   await cleared.submit({text:'Hi!\nA new line.',question:'',yes:'',no:'',bridge:'',original:'original 0'})
-  await cleared.click('assist:2:0')
-  await cleared.submit({book:'2',only:'0'})
+  await cleared.click(`assist:${firstLocal}:0`)
+  await cleared.submit({book:String(firstLocal),only:'0'})
   const reopened=await client()
   assert.equal(reopened.run('page().coach.lines[1].zh'),'译文 1-1')
   for (const k of ['question','yes','no','bridge']) assert.equal(reopened.run('page().'+k),'',k)
   assert.equal(reopened.run('assistPages(book,0).length'),0)
   await reopened.click('edit')
   await reopened.submit({text:'Hi!\nA new line.',question:'What is this?',yes:'',no:'',bridge:'',original:'original 0'})
-  await reopened.click('assist:2:0')
-  await reopened.submit({book:'2',only:'0'})
+  await reopened.click(`assist:${firstLocal}:0`)
+  await reopened.submit({book:String(firstLocal),only:'0'})
   assert.equal(reopened.run('page().question'),'What is this?')
   assert.equal(reopened.run('page().yes'),'')
   assert.equal(reopened.run('page().bridge'),'')
@@ -1339,8 +1427,8 @@ test('请求过程中有人编辑书页时，补充结果不覆盖新内容',asy
   const ready=Promise.withResolvers(), done=Promise.withResolvers()
   faults.wait=done.promise
   faults.started=ready.resolve
-  await w.click('assist:2:0')
-  const task=w.submit({book:'2',only:'0'})
+  await w.click(`assist:${firstLocal}:0`)
+  const task=w.submit({book:String(firstLocal),only:'0'})
   await ready.promise
   await w.click('bgjob')
   await w.run('change({text:"More recent."});flushState()')
@@ -1361,7 +1449,7 @@ test('收藏可以按最近顺序练习、移除，重排后的原页仍能定�
     await w.click('close')
   }
   await w.run('flushState()')
-  await w.click('manage:2')
+  await w.click(`manage:${firstLocal}`)
   await w.click('mdown:0')
   await w.submit()
   const after=await client()

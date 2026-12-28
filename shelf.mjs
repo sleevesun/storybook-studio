@@ -13,7 +13,7 @@ import {
 } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { applyChanges, StateConflict, InvalidChange, pageId, editKey, normalizeState, migratePages } from './public/state.mjs'
+import { applyChanges, StateConflict, InvalidChange, pageId, editKey, normalizeState, migratePages, sampleImages } from './public/state.mjs'
 import { safeEndpoint } from './endpoints.mjs'
 import { homedir, platform } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -43,7 +43,7 @@ export const extToMime = {
 }
 
 export const validBookId = (id) =>
-  typeof id === 'string' && /^(?:sock|bear|local-[0-9]{1,20})$/.test(id)
+  typeof id === 'string' && (Object.hasOwn(sampleImages, id) || /^local-[0-9]{1,20}$/.test(id))
 
 export const validImageFile = (name) =>
   typeof name === 'string' &&
@@ -208,6 +208,9 @@ export function createShelf(options = {}) {
         ? data.verifiedModels.filter((x) => typeof x === 'string').slice(0, 64)
         : [],
       lanEnabled: Boolean(data.lanEnabled),
+      autoCheckUpdates: data.autoCheckUpdates !== false,
+      updateReminder: typeof data.updateReminder?.version === 'string' && Number.isSafeInteger(data.updateReminder.until)
+        ? { version: data.updateReminder.version, until: data.updateReminder.until } : null,
       tts:
         data.tts && typeof data.tts === 'object' && !Array.isArray(data.tts)
           ? {
@@ -480,7 +483,7 @@ export function createShelf(options = {}) {
   }
 
   async function deleteBook(bookId, revision) {
-    if (!validBookId(bookId) || bookId === 'sock' || bookId === 'bear') {
+    if (!validBookId(bookId) || Object.hasOwn(sampleImages, bookId)) {
       throw new ShelfError('示例绘本不可删除，仅支持删除自行导入的绘本。')
     }
     const dir = await ensureShelf()

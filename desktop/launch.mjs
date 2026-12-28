@@ -29,7 +29,7 @@ export async function startLocal(values) {
   const { startStudio } = await import('../server.mjs')
   let server
   try {
-    server = await startStudio({ port, lan: values.lan })
+    server = await startStudio({ port, lan: values.lan, tray: values.tray === true && process.platform === 'win32' })
   } catch (e) {
     if (e.code !== 'EADDRINUSE') throw e
     if (!(await alreadyRunning(url))) throw Error('端口 ' + port + ' 已被占用，请用 --port 指定其他端口。')

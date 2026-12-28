@@ -10,6 +10,8 @@ internal static class WindowsLauncher
 {
     const string Title = "绘本搭子";
     static readonly bool Headless = Environment.GetEnvironmentVariable("STUDIO_NO_BROWSER") == "1";
+    static readonly string UpdateReceipt = Environment.GetEnvironmentVariable("STUDIO_UPDATE_RETURN") ?? "";
+    static readonly bool FirstStart = UpdateReceipt.StartsWith(".studio-update-") && !UpdateReceipt.EndsWith("-failed");
 
     static void Warn(string message)
     {
@@ -34,6 +36,7 @@ internal static class WindowsLauncher
         start.EnvironmentVariables["PATH"] = Path.GetDirectoryName(node) + ";" + start.EnvironmentVariables["PATH"];
         start.EnvironmentVariables.Remove("NODE_OPTIONS");
         start.EnvironmentVariables.Remove("NODE_PATH");
+        start.EnvironmentVariables["NODE_USE_ENV_PROXY"] = "1";
         try
         {
             using (var server = Process.Start(start))
@@ -45,7 +48,7 @@ internal static class WindowsLauncher
                     string state = line.Wait(30000) ? line.Result : null;
                     if (state == "reused") return 0;
                     if (state != "ready") {
-                        Warn("无法启动绘本搭子。请检查是否有其他应用占用了工作台端口，或重新解压后再试。");
+                        if (!FirstStart) Warn("无法启动绘本搭子。请检查是否有其他应用占用了工作台端口，或重新解压后再试。");
                         return 1;
                     }
                     if (Headless) Console.ReadLine();
@@ -54,14 +57,14 @@ internal static class WindowsLauncher
                 }
                 finally
                 {
-                    server.StandardInput.Close();
+                    if (!server.HasExited) server.StandardInput.Close();
                     server.WaitForExit(5000);
                 }
             }
         }
         catch (Exception)
         {
-            Warn("本机服务没有正常运行。请完整解压后重新打开绘本搭子。");
+            if (!FirstStart) Warn("本机服务没有正常运行。请完整解压后重新打开绘本搭子。");
             return 1;
         }
     }
@@ -89,7 +92,7 @@ internal static class WindowsLauncher
             watch.Tick += delegate {
                 if (!server.HasExited) return;
                 watch.Stop();
-                Warn("绘本搭子已停止运行。请重新打开应用。");
+                if (server.ExitCode != 42) Warn("绘本搭子已停止运行。请重新打开应用。");
                 Application.ExitThread();
             };
             watch.Start();

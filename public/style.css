@@ -1,16 +1,3 @@
-:root {
-  --hero: url(images/hero.jpg);
-  --sock0: url(images/sock0.jpg);
-  --sock1: url(images/sock1.jpg);
-  --sock2: url(images/sock2.jpg);
-  --sock3: url(images/sock3.jpg);
-  --sock4: url(images/sock4.jpg);
-  --sock5: url(images/sock5.jpg);
-  --bear0: url(images/bear0.jpg);
-  --bear1: url(images/bear1.jpg);
-  --bear2: url(images/bear2.jpg);
-  --bear3: url(images/bear3.jpg);
-}
 * {
   box-sizing: border-box;
 }
@@ -966,12 +953,15 @@ dialog.zoom[open] {
   padding-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
+#sampleChoice summary { font-weight: 600; cursor: pointer; padding-block: 5px }
 #sampleChoice .row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 11px;
   gap: 10px;
 }
 .trybook {
-  flex: 1;
+  min-width: 0;
   justify-content: flex-start;
   gap: 10px;
   text-align: left;
@@ -1029,7 +1019,7 @@ dialog.zoom[open] {
 
 @media (max-width: 550px) {
   #sampleChoice .row {
-    display: grid;
+    grid-template-columns: minmax(0, 1fr);
   }
   .prepare .art {
     margin: 0;
@@ -1495,7 +1485,7 @@ details.absent p{margin-top:5px}
   margin-top: 12px;
 }
 
-/* 设置 3 标签页、局域网二维码、书库路径与确认条 */
+/* 设置标签页、局域网二维码、书库路径与确认条 */
 .settingsTabs {
   display: flex;
   gap: 4px;
@@ -1510,6 +1500,9 @@ details.absent p{margin-top:5px}
   font-size: 14px;
   color: var(--dim);
   border-radius: 9px;
+}
+@media (max-width: 610px) {
+  .settingsTabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 410px) {
   .settingsTabs button { padding: 0 3px; font-size: 13px; }

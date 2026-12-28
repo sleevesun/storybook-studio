@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { createUpdater, UpdateError } from './updates.mjs'
 import { readFile, realpath } from 'node:fs/promises'
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +24,7 @@ import { qrSvg } from './qr.mjs'
 import { canSetup, setupAssistant } from './assistant-setup.mjs'
 
 function errorText(e, path) {
-  if (e instanceof ServiceError || e instanceof ShelfError) return e.message
+  if (e instanceof ServiceError || e instanceof ShelfError || e instanceof UpdateError) return e.message
   if (e?.code === 'ENOSPC' || e?.code === 'EDQUOT') return '磁盘空间不足，请腾出空间后重新保存。'
   if (['EACCES', 'EPERM', 'EROFS'].includes(e?.code)) return '无法读写本地文件，请检查文件夹权限或文件是否被占用。'
   if (path.startsWith('/api/shelf/') || e?.syscall) return '无法读写本地文件，请检查书库位置和磁盘空间。'
@@ -53,6 +54,8 @@ async function jsonBody(req, max) {
   } catch {}
   throw new ServiceError('无法读取请求，请刷新后重试。')
 }
+
+const sampleFiles = new Set(Object.values(sampleImages).flat().map(name => '/images/' + name + '.jpg'))
 
 const types = {
   css: 'text/css',
@@ -213,6 +216,8 @@ export function studio({
   lanPort = Number(process.env.LAN_PORT || 47632),
   networks = networkInterfaces,
   android,
+  updater = createUpdater(),
+  restart,
 } = {}) {
   const shelf = providedShelf || createShelf({ shelfDir, configDir })
   let config = { ...initial }
@@ -220,7 +225,7 @@ export function studio({
   const verifiedSet = new Set()
   // 旧版 verifiedModels 只证明识图。备课实测单独记录，不复用 API 凭据之间的结论。
   let lessonChecks = [], apiCheck = null, pendingLesson = null
-  let task = null
+  let task = null, changesInProgress = 0
 
   // LAN companion server state
   let lanServer = null
@@ -231,6 +236,7 @@ export function studio({
   async function hydratePersistedConfig() {
     if (!persistConfig) return
     const cfg = await shelf.readConfig()
+    updater.configure(cfg)
     verifiedSet.clear()
     apiCheck = null
     lessonChecks = (cfg.lessonChecks || []).filter(r => Object.hasOwn(tools, r.provider))
@@ -266,6 +272,7 @@ export function studio({
     const current = config
     const dir = await shelf.getShelfDir().catch(() => '')
     const status = describe(current, true, dir)
+    status.updates = updater.describe()
     if (current.provider === 'opencode-free') status.dataNotice = freeDataNotice(current.model)
     if (tools[current.provider]?.modelDiscovery === 'buddy')
       status.bundledIn = workBuddyBundleFor(await findExecutable(current.provider))?.app.name
@@ -500,7 +507,7 @@ export function studio({
 
   async function handleRequest(req, res, isLocal, pairing = lanPair) {
     let path = ''
-    let freeModel
+    let freeModel, changing = false
     function checkFreeLimit(candidate) {
       if (candidate.provider !== 'opencode-free') return
       freeModel = candidate.model
@@ -595,6 +602,10 @@ export function studio({
         if (path === '/api/status') {
           return send(200, await statusForClient(isLocal))
         }
+        if (path === '/api/updates') {
+          if (!isLocal) return send(403, { error: '请在电脑端检查更新。' })
+          return send(200, updater.describe())
+        }
         if (path === '/api/tts/status') {
           return send(200, speech.describe(isLocal))
         }
@@ -655,7 +666,8 @@ export function studio({
         if (path === '/favicon.ico') return send(204, '', 'text/plain')
         const file = path === '/' ? '/index.html' : path
         if (
-          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples|speech|illustrations|workbench)\.js|(?:style|coach|speech|workbench)\.css|(?:state|guide|intonation)\.mjs|vendor\/(?:pdf(?:\.worker)?\.mjs|bree-serif-latin-400-normal\.woff2)|images\/(?:storybook\.svg|(?:hero|sock[0-5]|bear[0-3])\.jpg))$/.test(
+          !sampleFiles.has(file) &&
+          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples|episodes|updates|speech|illustrations|workbench)\.js|(?:style|coach|speech|workbench)\.css|(?:state|guide|intonation)\.mjs|vendor\/(?:pdf(?:\.worker)?\.mjs|bree-serif-latin-400-normal\.woff2)|images\/storybook\.svg)$/.test(
             file,
           )
         ) {
@@ -670,6 +682,11 @@ export function studio({
         return send(403, { error: '请从工作台内操作。' })
       }
 
+      if (updater.describe().phase === 'installing') return send(409, { error: '正在安装新版，请稍候。' })
+      if (path !== '/api/updates') {
+        changing = true
+        changesInProgress++
+      }
       const scope = req.headers['x-shelf-id']
       if (path.startsWith('/api/shelf/') && path !== '/api/shelf/reveal') {
         if (!isLocal && path !== '/api/shelf/state') return send(403, { error: '请在电脑端管理书库。' })
@@ -749,6 +766,27 @@ export function studio({
       // Host-only endpoints below
       if (!isLocal) {
         return send(403, { error: '此操作仅支持在电脑端执行，手机/Pad 端专注陪读与记录。' })
+      }
+
+      if (path === '/api/updates') {
+        const data = await jsonBody(req, 1024)
+        if (data.action === 'automatic' || data.action === 'later') {
+          changing = true
+          changesInProgress++
+        }
+        if (data.action === 'install') {
+          if (!restart || data.confirm !== true) return send(403, { error: '请在桌面版中确认重启安装。' })
+          if (task || changesInProgress || speech.busy)
+            return send(409, { error: '正在备课、保存或准备语音，请在完成后再安装。' })
+          if ((lanServer || usb?.session) && data.disconnect !== true)
+            return send(409, { error: '重启会断开手机陪读，请确认后再安装。' })
+        }
+        const result = await updater.act(data, shelf)
+        if (data.action === 'install' && result.phase === 'installing') {
+          // 给浏览器留出显示重启状态的时间。即使窗口提前关闭，也要完成已经确认的交接。
+          setTimeout(() => restart(server), 250)
+        }
+        return send(200, result)
       }
 
       if (path === '/api/assistant/page') {
@@ -916,15 +954,19 @@ export function studio({
       } else {
         send(e instanceof ShelfConflict ? 409 : 400, event)
       }
+    } finally {
+      if (changing) changesInProgress--
     }
   }
 
   const server = createServer((req, res) => handleRequest(req, res, true))
   server.shelf = shelf
+  server.hasUpdateResult = () => !!updater.describe().result
   server.hydrate = hydratePersistedConfig
   server.startLan = startLan
   server.stopLan = stopLan
   server.shutdown = () => {
+    updater.close()
     speech.close()
     task?.abort()
     stopUsb().catch(() => {})
@@ -935,15 +977,24 @@ export function studio({
   return server
 }
 
-export async function startStudio({ desktop = false, port = Number(process.env.PORT || 47631), lan = false } = {}) {
+function restartDesktop(server) {
+  server.shutdown()
+  // 两端启动器只将这个约定的退出码视为主动更新。
+  process.exit(42)
+}
+
+export async function startStudio({ desktop = false, tray = false, port = Number(process.env.PORT || 47631), lan = false } = {}) {
   // 第一次备课由家长选择助手。只发现了软件不能替用户决定把书页交给谁。
   const initial = { provider: '', model: '' }
   const android = desktop && platform() === 'darwin' ? (await import('./desktop/android.mjs')).openAndroidSession : null
-  const server = studio({ initial, persistConfig: true, android })
+  const installer = desktop || tray ? (await import('./desktop/install-update.mjs')).desktopInstaller() : null
+  const updater = createUpdater({ desktop: installer })
+  const server = studio({ initial, persistConfig: true, android, updater, restart: installer && restartDesktop })
   await server.hydrate()
   const cfg = await server.shelf.readConfig()
   // 先确认本机端口归本进程，再开启陪读，避免重复启动时留下第二个服务。
   await once(server.listen(desktop ? 0 : port, '127.0.0.1'), 'listening')
+  if (installer) updater.started(await installer.started().catch(() => ''))
   if (lan || process.env.STUDIO_LAN === '1' || cfg.lanEnabled) {
     await server.startLan().catch(() => {})
   }

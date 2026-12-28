@@ -1,3 +1,4 @@
+import app from './package.json' with { type: 'json' }
 import { lstat, mkdtemp, open, readdir, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -82,7 +83,7 @@ export async function loginBuddy(exe, signal) {
     const send = (id, method, params) => proc.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
     send(1, 'initialize', {
       protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'storybook-studio', version: '1.5.0' },
+      clientInfo: { name: 'storybook-studio', version: app.version },
     })
     let requested = false
     for await (const line of lines) {

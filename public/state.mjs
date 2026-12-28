@@ -1,8 +1,23 @@
 export * from './guide.mjs'
 // 展示、备课和断点校验共用示例书的原图顺序。
+const numbered = (id, count) => Array.from({ length: count }, (_, i) => id + i)
 export const sampleImages = {
   sock: ['sock0', 'sock1', 'sock2', 'sock3', 'hero', 'sock4', 'sock5'],
   bear: ['bear0', 'bear1', 'bear2', 'bear3'],
+  train: ['train0', 'train1', 'train2', 'train3', 'train4', 'train5', 'train6'],
+  leaf: ['leaf0', 'leaf1', 'leaf2', 'leaf3', 'leaf4'],
+  bubble: numbered('bubble', 7),
+  quilt: numbered('quilt', 7),
+  moon: numbered('moon', 5),
+  cake: numbered('cake', 5),
+  ball: numbered('ball', 7),
+  flower: numbered('flower', 7),
+  drum: numbered('drum', 7),
+  shadow: numbered('shadow', 7),
+  letter: numbered('letter', 5),
+  lights: numbered('lights', 5),
+  hide: numbered('hide', 5),
+  echo: numbered('echo', 5),
 }
 
 // 浏览器与本机服务共用同一套书页标识和增量合并规则。
@@ -29,14 +44,34 @@ export function migratePages(state, book) {
   })
 }
 
-export function syncProfiles(state) {
-  if (!Array.isArray(state.profiles) || !state.profiles.length) {
-    state.profiles = [{
-      id: 'p-default', name: state.name || '小绵',
-      age: Number(state.age ?? 3), months: Number(state.months ?? 6),
-      level: Number(state.level ?? 1), reply: Number(state.reply ?? 0),
-    }]
+const defaultChild = { name: '小绵', age: 3, months: 6, level: 1, reply: 0 }
+const profileMax = { age: 12, months: 11, level: 2, reply: 2 }
+const validName = name => typeof name === 'string' && !!name.trim() && name.length <= 8
+const validChildNumber = (key, n) => Number.isInteger(n) && n >= 0 && n <= profileMax[key]
+const validChild = child => validName(child?.name) &&
+  Object.keys(profileMax).every(key => validChildNumber(key, child[key]))
+const validId = key => typeof key === 'string' && /^[\w.-]{1,160}$/.test(key) && !Object.hasOwn(Object.prototype, key)
+export const fontOptions = [[0.85, '小'], [1, '标准'], [1.2, '大'], [1.4, '特大']]
+const validFont = n => fontOptions.some(([size]) => n === size)
+
+// 早期书库只有顶层的孩子信息。保留已有档案的标识和有效字段，补齐损坏或缺失的值。
+function readProfiles(raw) {
+  const children = Array.isArray(raw.profiles) ? raw.profiles.filter(p => validId(p?.id)) : []
+  if (!children.length) {
+    const { name, age, months, level, reply } = raw
+    children.push({ id: 'p-default', name, age, months, level, reply })
   }
+  return children.map(child => {
+    const restored = { ...child, name: validName(child.name) ? child.name.trim() : defaultChild.name }
+    for (const key of Object.keys(profileMax)) {
+      const n = typeof child[key] === 'string' && /^\d+$/.test(child[key]) ? Number(child[key]) : child[key]
+      restored[key] = validChildNumber(key, n) ? n : defaultChild[key]
+    }
+    return restored
+  })
+}
+
+export function syncProfiles(state) {
   const active = state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0]
   state.activeProfile = active.id
   for (const field of ['name', 'age', 'months', 'level', 'reply']) state[field] = active[field]
@@ -54,9 +89,11 @@ const validLayout = v => v === 'side' || v === 'picture'
 export function normalizeState(raw = {}, books = []) {
   const state = {
     theme: 'auto', ttsVoice: '', ttsVoiceZh: '', showOriginal: true, autoRead: false,
-    font: 1, show: true, edits: {}, pos: {}, plans: {}, history: [],
+    show: true, edits: {}, pos: {}, plans: {}, history: [],
     parentLevel: 0, helpMode: raw.show === false ? 'plain' : 'auto', favorites: [],
     ...structuredClone(raw),
+    profiles: readProfiles(raw),
+    font: validFont(raw.font) ? raw.font : 1,
     speed: validSpeed(raw.speed) ? Math.round(raw.speed * 100) / 100 : 0.87,
     intensity: validIntensity(raw.intensity) ? raw.intensity : 50,
     readerLayout: validLayout(raw.readerLayout) ? raw.readerLayout : 'side',
@@ -65,7 +102,7 @@ export function normalizeState(raw = {}, books = []) {
   state.history = (state.history || []).map((h, i) => ({ ...h, id: h.id || 'old-' + i }))
   for (const b of books) migratePages(state, b)
   // 示例书页不允许调序，旧书库中可能还没有对应的讲稿文件。
-  for (const id of ['sock', 'bear']) {
+  for (const id of Object.keys(sampleImages)) {
     const keys = Object.keys(state.edits).filter((k) => k.startsWith(id + '-') && /^\d+$/.test(k.slice(id.length + 1)))
     for (const key of keys) {
       const dest = id + '-page-' + key.slice(id.length + 1)
@@ -116,13 +153,14 @@ export function applyChanges(current, changes, check = true) {
   if (!Array.isArray(changes)) throw new InvalidChange()
   for (const change of changes) {
     const { path, before, value } = change || {}
-    if (!Array.isArray(path) || !path.every((key) =>
-      typeof key === 'string' && /^[\w.-]{1,160}$/.test(key) && !Object.hasOwn(Object.prototype, key),
-    )) throw new InvalidChange()
+    if (!Array.isArray(path) || !path.every(validId)) throw new InvalidChange()
     const [k, id, field] = path
     if (k === 'speed' && !validSpeed(value)) throw new InvalidChange()
     if (k === 'intensity' && !validIntensity(value)) throw new InvalidChange()
     if (k === 'readerLayout' && !validLayout(value)) throw new InvalidChange()
+    if (k === 'font' && !validFont(value)) throw new InvalidChange()
+    if (k === 'activeProfile' && !validId(value)) throw new InvalidChange()
+    if (k === 'profiles' && value !== undefined && !validChild(value)) throw new InvalidChange()
     if (k === 'parentLevel' && ![0,1,2,3].includes(value)) throw new InvalidChange()
     if (k === 'helpMode' && !['auto','full','pair','plain','cue'].includes(value)) throw new InvalidChange()
     if (k === 'favorites' && value !== undefined &&
@@ -156,7 +194,8 @@ export function applyChanges(current, changes, check = true) {
     } else if (prop === -1) target.push(value)
     else target[prop] = value
   }
-  if (!next.profiles.length) throw new StateConflict('孩子档案已更新，请重新读取。')
+  if (!next.profiles.some(child => child.id === next.activeProfile))
+    throw new StateConflict('孩子档案已更新，请重新读取。')
   syncProfiles(next)
   return next
 }

@@ -80,9 +80,8 @@ const edit = (i = idx, b = book) => state.edits[pageKey(i, b)] || {}
 
 function hasPageOverride(i = idx, b = book) {
   const e = edit(i, b)
-  return Boolean(
-    e.rewrite || e.text != null || e.original != null || e.bridge != null || e.hint != null || e.title != null || e.details != null || e.question != null,
-  )
+  return ['rewrite','text','translations','translationsByLevel','original','bridge','hint','title','details','question','yes','no']
+    .some(key => e[key] != null)
 }
 
 function change(fields, i = idx) {
@@ -113,7 +112,7 @@ function art(b, i, extra = '') {
   }
   const name = stateTools.sampleImages[b.id]?.[safeIdx]
   if (!name) return '<span class="art"></span>'
-  return `<span role="img" aria-label="${esc(p.title || b.name)}" class="art ${extra}" style="background-image:var(--${name})"></span>`
+  return `<span role="img" aria-label="${esc(p.title || b.name)}" class="art ${extra}" style="background-image:url(images/${name}.jpg)"></span>`
 }
 
 const tabs = ['本页讲稿', '画面细节', '亲子互动', '我的笔记']
@@ -210,10 +209,10 @@ function content(p) {
 }
 
 function toolbox() {
-  const canRestore = Boolean(book.pages[idx]?.generated && hasPageOverride())
+  const restore = book.pages[idx]?.generated ? '恢复生成稿' : !book.custom ? '恢复原稿' : ''
   return `<div class="tools">
  ${lastEdit?.key === pageKey() ? btn('undo', icon('Undo2', 16) + '撤销', 'chip') : ''}
- ${canRestore ? btn('resetpage', icon('RotateCcw', 15) + '恢复生成稿', 'chip', '恢复生成稿，清除本页手动覆盖') : ''}
+ ${restore && hasPageOverride() ? btn('resetpage', icon('RotateCcw', 15) + restore, 'chip', restore + '，保留本页笔记') : ''}
  ${
    provider.isLocal
      ? btn('adjust', icon('WandSparkles', 16) + 'AI 改写', 'tune') +
@@ -515,6 +514,8 @@ function popup(type, title, body, ok, wide = false) {
   const form = $('#dialogform')
   initialFields = form && ['upload', 'editmeta', 'finish', 'edit', 'clientPage'].includes(type)
     ? JSON.stringify([...new FormData(form)]) : ''
+  if (form && ['plan', 'adjust', 'assist'].includes(type))
+    form.prepInitial = JSON.stringify(Object.fromEntries(new FormData(form)))
   clearTimeout(prepLimitTimer)
   const limit = $('#prepLimit')
   if (limit) {
@@ -891,7 +892,7 @@ function upload() {
     '添加绘本',
     `<div class="uploadBox">${btn('files', icon('Images', 23) + '选择图片或 PDF', 'ghost')}<small>支持多张书页或整本 PDF，也可直接拖入（最多 64 页）</small></div>
  <div id="importProgress" role="status" aria-live="polite" class="importNote" hidden></div>
- <div id="sampleChoice"><h3>打开书架上的示例绘本</h3><div class="row">${books
+ <details id="sampleChoice"><summary>打开书架上的示例绘本</summary><div class="row">${books
    .filter(b => !b.custom)
    .map(b =>
      btn(
@@ -908,7 +909,7 @@ function upload() {
        'trybook',
      ),
    )
-   .join('')}</div></div>
+   .join('')}</div></details>
  ${label('书名', '<input id="uploadName" name="name" placeholder="给这本书起个名字（选文件后可自动填写）" required maxlength="60">')}
  ${label(
    '原文语言',
@@ -1018,14 +1019,6 @@ async function importFiles(files) {
     noteEl.textContent = txt || ''
   }
 
-  // 自动根据文件名预填书名与语言（仅新建导入且未填写时）
-  if (!isManage && files.length && $('#uploadName') && !$('#uploadName').value.trim()) {
-    const guess = guessBookMeta(files[0].name)
-    if (guess?.name) $('#uploadName').value = guess.name
-    if (guess?.lang && $('#uploadLang')) $('#uploadLang').value = guess.lang
-    markFormChanges({ target:$('#uploadName') })
-  }
-
   pendingFiles++
   if (isManage) refreshManageQueue()
   else refreshQueue()
@@ -1064,6 +1057,13 @@ async function importFiles(files) {
           if (target !== (isManage ? manageDraft : draft)) {
             URL.revokeObjectURL(src)
             break
+          }
+          // 第一张成功读入的书页才用于预填。PDF 采用原文件名，不用转换后的页码。
+          if (!isManage && !target.pages.length && !$('#uploadName').value.trim()) {
+            const guess = guessBookMeta(file.name)
+            if (guess?.name) $('#uploadName').value = guess.name
+            if (guess?.lang) $('#uploadLang').value = guess.lang
+            markFormChanges({ target: $('#uploadName') })
           }
           target.pages.push({
             file: normalizedFile,
@@ -1141,6 +1141,7 @@ function loadSnapshot(data, background = false) {
     lastEdit = preview = retry = null
     tab = 0
     readMore = ''
+    libraryFilter = 'all'
     view = 'library'
   }
   const oldId = book.id
@@ -1226,8 +1227,9 @@ async function restoreBooks() {
     state ||= stateTools.normalizeState()
     await Promise.all([statusRequest, ttsStatusRequest])
     if (!provider.app) await refreshProvider()
+    startUpdates()
     const data = await reloadShelfFromDisk()
-    if (provider.isLocal && data.defaultShelf && books.length <= 2) {
+    if (provider.isLocal && data.defaultShelf && books.length === examples.length) {
       // 旧浏览器书籍只迁入默认书库一次，不会因为打开空目录而重复搬入。
       const flag = 'picture-book-studio:imported'
       let imported = false
@@ -1366,10 +1368,9 @@ async function submitForm(kind, f) {
   } else if (kind === 'edit') {
     const target = book.pages.findIndex((_, i) => pageKey(i) === editTarget?.key)
     if (target < 0) return notice('原书页已变更，请先复制讲稿再重新打开。')
-    if (!readEditedLines(f, target)) return
-    if (!f.text?.trim()) return notice('请先写一段讲稿')
-    remember(target)
     const prior = page(target)
+    if (!readEditedLines(f, prior.translations)) return
+    if (!f.text?.trim()) return notice('请先写一段讲稿')
     const spoken = Object.fromEntries(['question','yes','no','bridge'].map(k =>
       [k,(f[k] ?? prior[k] ?? '').trim()]))
     // 原本没写的接话可以补齐，家长主动删掉的要一直留空，直到手动重新填入。
@@ -1383,7 +1384,7 @@ async function submitForm(kind, f) {
         const cut = line.indexOf(sep)
         return cut > 0 ? [line.slice(0, cut).trim(), line.slice(cut + 1).trim()] : ['画面细节', line]
       })
-    change({
+    const fields = {
       title: f.title?.trim() || prior.title,
       original: f.original ?? '',
       text: f.text.trim(),
@@ -1391,7 +1392,27 @@ async function submitForm(kind, f) {
       hint: f.hint ?? '',
       details: parsedDetails.length ? parsedDetails : prior.details,
       ...spoken, omitted,
-    }, target)
+    }
+    // 内置书每档有自己的讲稿和接话。只覆盖家长实际修改的字段，保留其余内容的切换能力。
+    const current = edit(target)
+    if (!book.custom && !current.rewrite) {
+      const lines = text => stateTools.scriptLines(text).join('\n')
+      if (lines(fields.text) === lines(prior.line)) {
+        delete fields.text
+        if (current.text == null && fields.translations) {
+          fields.translationsByLevel = { ...current.translationsByLevel, [prior.lvl]: fields.translations }
+          delete fields.translations
+        }
+      }
+      for (const key of Object.keys(fields)) {
+        const value = key === 'translations' || key === 'omitted' ? current[key] || [] : prior[key] ?? ''
+        if (key !== 'text' && JSON.stringify(fields[key]) === JSON.stringify(value)) delete fields[key]
+      }
+    }
+    if (Object.keys(fields).length) {
+      remember(target)
+      change(fields, target)
+    }
   } else if (kind === 'editmeta') {
     const b = books[+f.index]
     if (!b || !f.name.trim()) return notice('请填写书名')
@@ -1519,6 +1540,7 @@ async function submitForm(kind, f) {
       const saved = await saveShelfBook(b)
       closeModal(true)
       books.push(saved)
+      libraryFilter = 'all'
       openBook(saved)
       if (saved === book && !modal.open && view === 'work') prepPlan(books.indexOf(saved))
     } catch (err) {
@@ -1757,6 +1779,14 @@ document.addEventListener('click', async (e) => {
     case 'showpreview':
       showPreview()
       break
+    case 'version':
+      await updateAction(v)
+      break
+    case 'series':
+      libraryFilter = v
+      render()
+      $('[data-do="series:' + v + '"]')?.focus({ preventScroll: true })
+      break
     case 'work':
     case 'library':
       view = a
@@ -1992,12 +2022,13 @@ document.addEventListener('click', async (e) => {
       break
     case 'resetpage': {
       remember()
-      const noteOnly = edit().note ? { note: edit().note } : {}
-      if (Object.keys(noteOnly).length) state.edits[pageKey()] = noteOnly
+      const kept = edit().note ? { note: edit().note } : {}
+      if (!book.custom && edit().level != null) kept.level = edit().level
+      if (Object.keys(kept).length) state.edits[pageKey()] = kept
       else delete state.edits[pageKey()]
       save()
       updatePanel()
-      notice('已恢复本页为整本生成稿（笔记已保留）')
+      notice(book.custom ? '已恢复本页生成稿，笔记已保留。' : '已恢复本页原稿，笔记已保留。')
       break
     }
     case 'clientPage':
@@ -2211,6 +2242,7 @@ function closeWarning() {
 }
 
 async function prepareForClose() {
+  if (installingUpdate) return '正在安装更新，完成后绘本搭子会自动重新打开。'
   if (savedState) {
     await Promise.race([Promise.all([flushState(), deviceStyleWrite]), new Promise((resolve) => setTimeout(resolve, 5000))])
   }

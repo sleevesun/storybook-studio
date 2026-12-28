@@ -6,7 +6,7 @@ import { lessonFingerprint, prepare } from '../lessons.mjs'
 import {
   normalizeState, changesBetween, applyChanges, InvalidChange, readStage, checkGuide, effectivePage,
   attachCoach, pageSource, needsSupport, scriptLines, hasChinese, favoriteCard, formatBookMarkdown,
-  compareSpeech, voiceTiming, wordsOf,
+  compareSpeech, voiceTiming, wordsOf, sampleImages,
 } from '../public/state.mjs'
 import { family, coach } from './guide-fixtures.mjs'
 
@@ -24,17 +24,42 @@ const subset = (number,n=1,details=1) => {
   coach.detailZh=Array(details).fill('一只熊。')
   return {number,coach,question,yes,no,bridge}
 }
-const library = vm.runInNewContext(
-  (await Promise.all(['data.js','samples.js'].map(p=>readFile(new URL('../public/'+p,import.meta.url),'utf8')))).join('\n')+';books',
+const { books: library, storyArt } = vm.runInNewContext(
+  (await Promise.all(['data.js','samples.js','episodes.js','illustrations.js']
+    .map(p => readFile(new URL('../public/' + p, import.meta.url), 'utf8')))).join('\n') + ';({books,storyArt})',
 )
 
-test('两本内置书 11 页，3 档讲稿和两种互动提问均提供完整的中文和练习', () => {
-  let total=0
+test('每一页都随应用打包，基础讲稿至少有一个词能指到画面里', async () => {
+  const manifest = (await readFile(new URL('../desktop/resources.txt', import.meta.url), 'utf8')).trim().split(/\r?\n/)
+  const images = Object.values(sampleImages).flat().map(id => 'public/images/' + id + '.jpg')
+  assert.deepEqual(manifest.filter(p => /^public\/images\/.+\.jpg$/.test(p)).sort(), images.sort())
   for (const b of library) {
+    assert.ok(storyArt.bookMarks[b.id], b.id)
+    for (const [i, page] of b.pages.entries()) {
+      const id = sampleImages[b.id][i]
+      const points = storyArt.targets[id]
+      const jpeg = await readFile(new URL('../public/images/' + id + '.jpg', import.meta.url))
+      assert.equal(jpeg.readUInt16BE(0), 0xffd8, id)
+      assert.ok(points.some(([word]) => new RegExp('\\b' + word + '\\b', 'i').test(page.text[1])), id)
+      for (const [word, label, x, y, width, height] of points) {
+        assert.ok(word && label && width > 0 && height > 0, id)
+        assert.ok(x >= width/2 && x+width/2 <= 100 && y >= height/2 && y+height/2 <= 100, id + ' ' + word)
+      }
+    }
+  }
+})
+
+test('每本内置书的图片、三档讲稿和两种互动提问均与书页对应', () => {
+  assert.deepEqual(Array.from(library,b=>b.id),Object.keys(sampleImages))
+  for (const b of library) {
+    assert.equal(b.pages.length,sampleImages[b.id].length,b.name)
+    assert.ok(sampleImages[b.id][b.cover])
     assert.ok(b.family.life.length && b.family.opening && b.family.game)
     for (const level of [0,1,2]) for (const reply of [0,2]) {
+      const pages = b.pages.map((_,i)=>effectivePage(b,i,{level,reply}))
+      assert.deepEqual(checkGuide(pages),[],b.name+' / '+level+' / '+reply)
       for (const [i,r] of b.pages.entries()) {
-        const p=effectivePage(b,i,{level,reply})
+        const p=pages[i]
         assert.equal(p.line,r.text[level])
         assert.equal(p.question,reply===2?r.advanced:r.question)
         assert.equal(p.coach.lines.length,scriptLines(p.line).length)
@@ -44,11 +69,9 @@ test('两本内置书 11 页，3 档讲稿和两种互动提问均提供完整�
         for (const k of ['question','yes','no','gesture','other','bridge']) {
           assert.ok(hasChinese(p.coach[k+'Zh']) && (p[k]||p.coach[k]))
         }
-        total++
       }
     }
   }
-  assert.equal(total,66)
 })
 
 test('家长档位与重读建议不改变孩子听力，切换时不能误续用之前的内容',async()=>{
@@ -194,6 +217,23 @@ test('空书库以小绵为默认孩子，已保存的姓名和正在用的档�
   })
   assert.equal(family.name,'豆豆')
   assert.equal(family.profiles[0].name,'小禾')
+})
+
+test('旧档案保留姓名和有效字段，缺失项补齐。拒绝不完整档案和异常字号', () => {
+  const s = normalizeState({ activeProfile:'kid', profiles:[null, { id:'kid', name:'豆豆', age:'7', months:14 }], font:-5 })
+  const child = { id:'kid', name:'豆豆', age:7, months:6, level:1, reply:0 }
+  assert.deepEqual(s.profiles, [child])
+  assert.equal(s.name, '豆豆')
+  assert.equal(s.font, 1)
+  for (const value of [{ id:'kid' }, ...[{ name:' ' }, { age:13 }, { months:12 }, { level:-1 }, { reply:0.5 }]
+    .map(fields => ({ ...child, ...fields }))]) {
+    assert.throws(() => applyChanges(s, [{ path:['profiles','kid'], before:child, value }]), InvalidChange)
+  }
+  for (const value of [-1, 0, '1', 999, null]) {
+    assert.throws(() => applyChanges(s, [{ path:['font'], value }]), InvalidChange)
+  }
+  for (const value of [0.85,1,1.2,1.4]) assert.equal(applyChanges(s, [{ path:['font'], value }]).font, value)
+  assert.deepEqual(s.profiles, [child])
 })
 
 test('连续语速、语气和陪读画面能独立保存，忽略损坏的偏好并拒绝无效更新', () => {

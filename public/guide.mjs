@@ -72,6 +72,9 @@ export function effectivePage(b, i, state, e = {}, withSupport = true) {
     vocab: e.vocab ?? a.vocab ?? raw.vocab ?? [],
     teachLang: a.teachLang || b.teachLang || 'en',
   }
+  // 内置讲稿随难度变化。手写整页和早期书库仍使用按原句对齐的逐句译文。
+  if (sample && e.text == null && e.translationsByLevel?.[level])
+    out.translations = e.translationsByLevel[level]
   let coach = a.coach
   if (sample) {
     const advanced = state.reply === 2 && raw.advanced
@@ -97,10 +100,10 @@ export function effectivePage(b, i, state, e = {}, withSupport = true) {
   }
   out.coach = alignCoach(coach, out)
   // 手填译文和原句一起保存。改稿、重排或补充讲法后，不把旧译文套给新句子。
-  if (Array.isArray(e.translations)) {
+  if (Array.isArray(out.translations)) {
     const lines = scriptLines(out.line).map((text,j) => {
       const row = out.coach?.lines[j] || null
-      const item = e.translations[j]
+      const item = out.translations[j]
       return item?.text === text && typeof item.zh === 'string' ? { ...row, zh:item.zh } : row
     })
     if (lines.some(Boolean)) out.coach = { ...out.coach, lines }

@@ -274,10 +274,10 @@ html[data-view=theater] #app :focus-visible{outline-color:var(--night-gold)}
 
 /* 绘本馆、收藏和记录 */
 #app .row-between,#app .shelf-title{justify-content:space-between;gap:18px}
-#app .shelf-title{margin:44px 0 36px}
+#app .shelf-title{margin:38px 0 16px}
 #app .shelf-title h1{font-size:clamp(30px,2.7vw,46px)}
 #app .shelves{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px 3vw;padding-bottom:42px}
-#app .shelf{min-width:0;display:flex;flex-direction:column}
+#app .shelf{min-width:0;display:flex;flex-direction:column;container-type:inline-size}
 #app .cover,#app .new-book{border-radius:6px 18px 18px 6px;aspect-ratio:4/3;display:block;width:100%;position:relative}
 #app .cover{isolation:isolate;box-shadow:0 2px 0 #fffbed,0 3px 0 #bec5ca,0 5px 0 #f1ecdc,0 8px 0 var(--ink),0 10px 26px #122b5121}
 #app .cover::before{content:"";position:absolute;top:0;left:13px;height:100%;width:2px;background-color:#0002;box-shadow:2px 0 0 #fff3}
@@ -477,7 +477,7 @@ html[data-theme=dark] .pair .word:not([aria-pressed=true]):not(:hover)::before{h
  #app .phone-bottom .play{min-height:44px;padding:0 17px;font-size:15px;gap:7px}
  #app .phone-bottom .play .ico{width:15px}
  #app .notes{margin-top:8px}
- #app .shelf-title{margin:24px 0 23px;gap:10px}
+ #app .shelf-title{margin:24px 0 12px;gap:10px}
  #app .shelf-title h1{font-size:24px;min-width:0}
  #app .shelf-title .primary{font-size:14px;padding-inline:15px;min-height:42px}
  #app .shelves{grid-template-columns:repeat(2,minmax(0,1fr));gap:30px 20px}
@@ -721,6 +721,14 @@ html[data-view=board]{scroll-padding-top:calc(var(--bookrow) + 16px)}
 #app .tease span{min-width:0}
 #app .tease[aria-pressed=true]{color:var(--star)}
 #app .shelf-actions .icon-btn{margin-left:auto}
+@container (max-width:304px) {
+  #app .shelf-actions{gap:6px}
+  #app .shelf-actions :is(.primary,.secondary){padding-inline:12px}
+}
+@container (max-width:267px) {
+  #app .shelf-actions :is(.primary,.secondary){padding-inline:8px}
+  #app .shelf-actions :is(.primary,.secondary) .ico{display:none}
+}
 #app .cover::before{z-index:1;pointer-events:none}
 #app .phone-bottom{box-sizing:border-box}
 #app .stage{position:sticky;top:16px;align-self:start}
@@ -1049,3 +1057,56 @@ html[data-controls=hidden] #app .night-head{transform:translateY(-6px)}
 html[data-controls=hidden] #app .player{transform:translateY(6px)}
 html[data-controls=hidden] #app .open-image{cursor:none}
 html[data-reading=picture] #app{overflow:hidden}
+
+/* 书架按系列筛选。编号和书页进度始终跟着书本。 */
+#app .shelf-filters{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:26px}
+#app .shelf-filters button{min-height:42px;padding-inline:18px;font-size:15px;border-radius:24px;color:var(--muted);transition:background var(--speed) var(--ease),color var(--speed) var(--ease),transform var(--speed) var(--ease)}
+#app .shelf-filters button:hover{background:var(--tray)}
+#app .shelf-filters button[aria-pressed=true]{background:var(--active);color:var(--contrast);font-weight:650}
+#app #versionSlot:empty{display:none}
+#app .version-badge{white-space:nowrap;font-size:13px;gap:3px;background:var(--pale);color:var(--gold);padding:7px 11px 7px 8px;border-radius:22px;font-weight:700}
+#app .version-badge .ico{stroke-width:2.4}
+@media(max-width:1440px){
+ #app .utilities:has(.version-badge) .serviceBadge{display:none}
+}
+#app .utilities:has(.version-badge):has(.jobBadge) .serviceBadge{display:none}
+#tab-updates.has-update:not(.on) span:after{content:'';display:inline-block;vertical-align:top;border-radius:50%;width:7px;height:7px;background:var(--star);margin-left:2px}
+#stab-updates,#stab-updates .release-card{min-width:0;grid-template-columns:minmax(0,1fr)}
+#stab-updates .release-card{gap:20px;padding:clamp(18px,3vw,32px);background:var(--bg)}
+#stab-updates .release-top{display:flex;align-items:center;gap:18px}
+#stab-updates .mark{width:68px}
+#stab-updates h3{font-size:21px;line-height:1.45;overflow-wrap:anywhere}
+#stab-updates .sub{margin-top:4px;line-height:1.6}
+#stab-updates ul{margin:0;padding-left:1.4em;font-size:15px;line-height:1.8;overflow-wrap:anywhere}
+#stab-updates li::marker{color:var(--accent)}
+#stab-updates code{user-select:all;overflow-wrap:anywhere;font-size:14px}
+#stab-updates .row{flex-wrap:wrap}
+#stab-updates .auto-check{padding:6px 10px}
+#stab-updates .switch{min-width:44px}
+#stab-updates .switch[aria-checked=true] .toggle{background:var(--blue)}
+#stab-updates .switch[aria-checked=true] .toggle:after{transform:translateX(12px)}
+#stab-updates progress{width:100%;accent-color:var(--blue);margin-bottom:-12px}
+#stab-updates .version-error{color:var(--star);font-size:14px;line-height:1.6}
+@media(max-width:1010px){
+ #app .utilities:has(.version-badge) .profile-name,#app .utilities:has(.version-badge):has(.jobBadge) .profile{display:none}
+}
+@media(max-width:760px){
+ #app .shelf-filters{margin-bottom:18px;gap:4px}
+ #app .shelf-filters button{padding-inline:12px;min-height:40px;font-size:14px}
+ #app .utilities:has(.version-badge) .profile-name{display:block}
+}
+@media(max-width:520px){
+ #app .shelf-filters:has(button:nth-child(4)){display:grid;grid-template-columns:1fr 1.2fr 1.55fr 1.55fr}
+ #app .shelf-filters button{padding-inline:5px;font-size:13px}
+ #app .utilities:has(.version-badge) .profile-name{display:none}
+ #app .version-badge{padding-inline:8px}
+ #app .version-badge .ico{display:none}
+ #stab-updates .mark{width:46px}
+ #stab-updates .release-top{gap:12px}
+ #stab-updates h3{font-size:18px}
+ #stab-updates .release-card{gap:15px}
+}
+@media(max-width:370px){
+ #app .utilities:has(.version-badge) .profile{display:none}
+ #app .shelf-filters:has(button:nth-child(4)) button{padding-inline:1px;font-size:12px}
+}
