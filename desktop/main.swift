@@ -163,7 +163,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                     "ANDROID_HOME", "ANDROID_SDK_ROOT", "STUDIO_CONFIG_DIR", "STUDIO_SHELF_DIR",
                     "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                     "NPM_CONFIG_USERCONFIG", "CODEBUDDY_HOME", "CODEBUDDY_CONFIG_DIR",
-                    "QODER_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CONFIG_DIR",
+                    "QODER_CONFIG_DIR", "QODERCN_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CONFIG_DIR",
                     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
                     "https_proxy", "http_proxy", "no_proxy",
                     "ALL_PROXY", "all_proxy", "WSS_PROXY", "wss_proxy",

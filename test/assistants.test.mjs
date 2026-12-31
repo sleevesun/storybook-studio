@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { buddyBundle, macApps } from '../runtimes.mjs'
-import { checkPackageEntries, packagePaths, downloadPackage } from '../assistant-packages.mjs'
-import { listDoubaoModels } from '../catalog.mjs'
+import { macApps } from '../runtimes.mjs'
+import { checkPackageEntries, checkQoderEntries, packagePaths, packages, installPackage, downloadPackage } from '../assistant-packages.mjs'
+import { cliCommand, buddyImageModels, listDoubaoModels, listQoderModels } from '../catalog.mjs'
 import { checkDoubaoImages } from '../local-cli.mjs'
 import { serviceFailure } from '../model-errors.mjs'
 import { canSetup, loginBuddy, loginDoubao, loginImage, loginInBrowser } from '../assistant-setup.mjs'
@@ -17,12 +17,35 @@ async function scratch(t) {
   return dir
 }
 
+test('WorkBuddy 只列当前可选且能直接接收多张图片的型号，不猜测名称或转述能力', () => {
+  const direct = { imageInputMode: 'direct' }
+  const native = { supportsImages: true, descriptionZh: '原生多模态模型，擅长视觉理解' }
+  const rawModels = [
+    { id: 'new-direct', ...direct }, { id: 'new-direct', ...direct },
+    { id: 'qwen4-max', ...native }, { id: 'glm-5.3-flash', supportsImages: true },
+    { id: 'new-vision', supportsImages: true, descriptionEn: 'Native multimodal input' },
+    { id: 'vision-looking-vl', supportsImages: true }, { id: 'hy4-preview', ...native },
+    { id: 'glm-5.3', supportsImages: true }, { id: 'deepseek-v4-pro-ioa', ...native },
+    { id: 'text', ...native, supportsImages: false }, { id: 'relay', ...native, imageInputMode: 'relay' },
+    { id: 'omit', ...native, imageInputMode: 'omit' }, { id: 'unknown', ...native, imageInputMode: 'other' },
+    { id: 'negative', supportsImages: true, descriptionZh: '不支持原生多模态' },
+    { id: 'one', ...direct, maxImageCount: 1 }, { id: 'off', ...direct, disabledMultimodal: true },
+    { id: 'default-model', ...direct }, { id: 'auto', ...direct }, { id: 'bad id', ...direct },
+    { id: 'disabled', ...direct, disabled: true }, { id: 'unavailable', ...direct },
+  ]
+  const availableModels = rawModels.slice(0,-1).map(({ id }) => ({ modelId: id }))
+  assert.deepEqual(buddyImageModels({ rawModels, availableModels }),
+    ['new-direct', 'qwen4-max', 'glm-5.3-flash', 'new-vision'])
+  assert.deepEqual(buddyImageModels({ rawModels }), [])
+  assert.deepEqual(buddyImageModels({ availableModels }), [])
+})
+
 test('豆包先检查能否直接传图，不创建会话、发送文件或向不支持传图的组件请求登录', async t => {
   const dir = await scratch(t)
   for (const image of [undefined, false, true]) {
     const log = join(dir, 'methods-' + image)
     const exe = await helper(dir, 'doubao' + image, [
-      'if(process.argv.slice(2).join(" ")!=="acp serve --permission-mode plan") process.exit(1)',
+      'if(process.argv.slice(2).join(" ")!=="acp serve --permission-mode default") process.exit(1)',
       'require("node:readline").createInterface({input:process.stdin}).on("line", line=>{',
       ' const {id,method,params}=JSON.parse(line)',
       ' require("node:fs").appendFileSync(' + JSON.stringify(log) + ', method + "\\n")',
@@ -146,14 +169,11 @@ test('豆包授权后列出账号模型，保留展示名和实际型号，过�
   assert.equal(empty.status, 'unknown')
 })
 
-test('Mac 能查找个人和共享应用，内置工具路径与桌面应用区分开', () => {
+test('Mac 能识别个人和共享应用，独立组件只装入绘本搭子目录', () => {
   const apps = macApps('/Users/家 长', 'WorkBuddy AI', 'WorkBuddy AI', 'WorkBuddyAI')
   assert.equal(apps.length, 4)
   assert.equal(apps[0].path, '/Applications/WorkBuddy AI.app')
-  const bundle = buddyBundle(apps[2], 'darwin')
-  const root = '/Users/家 长/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli'
-  assert.equal(bundle.entry, root + '/bin/codebuddy')
-  assert.equal(bundle.module, root + '/dist/codebuddy-lite-wb.mjs')
+  assert.equal(apps[2].path, '/Users/家 长/Applications/WorkBuddy AI.app')
   assert.equal(macApps('/Users/parent', '豆包工作', 'DoubaoWork')[1].path, '/Users/parent/Applications/DoubaoWork.app')
   const mac = packagePaths('doubao', 'darwin', 'arm64', '/Users/测试')
   assert.equal(mac.native, '/Users/测试/Library/Application Support/doubao_cli/app/current/doubao')
@@ -255,11 +275,11 @@ test('扫码途中取消会停止登录，清除本次二维码和整个临时�
 })
 
 test('CodeBuddy 拒绝思考强度时提示换模型，不误报账号、网络或回显服务原文', () => {
-  for (const id of ['buddy', 'workbuddy']) {
-    const err = serviceFailure(id, '400 模型不支持该思考强度 private-only')
-    assert.match(err.message, /不支持当前的推理设置/)
-    assert.doesNotMatch(err.message, /网络|授权|登录|private-only/)
-  }
+  assert.match(serviceFailure('buddy', '400 reasoning effort is not supported for this model').message, /不支持当前的推理设置/)
+  assert.equal(serviceFailure('qoder', 'Warning: no models available for your account.').stage, 'account')
+  const err = serviceFailure('buddy', '400 模型不支持该思考强度 private-only')
+  assert.match(err.message, /不支持当前的推理设置/)
+  assert.doesNotMatch(err.message, /网络|授权|登录|private-only/)
 })
 
 test('CodeBuddy 仅在声明微信授权时发出授权请求，不向工具发起会话、备课或文件访问', async t => {
@@ -287,6 +307,7 @@ test('一键安装使用平台对应的官方签名包清单，独立组件位�
   for (const [id, host] of [
     ['codex', 'registry.npmjs.org'], ['agy', 'storage.googleapis.com'],
     ['buddy', 'acc-1258344699.cos.accelerate.myqcloud.com'], ['doubao', 'lf-flow-web-cdn.doubao.com'],
+    ['qoder', 'qoder-ide.oss-accelerate.aliyuncs.com'], ['qoder-cn', 'static.qoder.com.cn'],
   ]) {
     for (const action of ['install', 'login']) assert.equal(canSetup(id, action), true)
     for (const os of ['darwin', 'win32']) for (const arch of ['arm64', 'x64']) {
@@ -300,6 +321,11 @@ test('一键安装使用平台对应的官方签名包清单，独立组件位�
       assert.ok(managed.startsWith(os === 'darwin' ? '/Users/测试/App Space/assistants/' : 'D:\\App Space\\assistants\\'))
       assert.ok(managed.endsWith(entry))
       assert.equal(entry.endsWith('.exe'), os === 'win32')
+      if (id === 'qoder' || id === 'qoder-cn') {
+        const bin = id === 'qoder-cn' ? 'qoderclicn' : 'qodercli'
+        assert.equal(entry, bin + (os === 'win32' ? '.exe' : ''))
+        assert.ok(release.url.includes('/releases/' + release.version + '/' + bin + '-' + (os === 'win32' ? 'windows' : 'darwin') + '-' + arch))
+      }
       assert.equal(new URL(release.url).origin, 'https://' + host)
       assert.ok(release.size > 0 && Number.isSafeInteger(release.size))
       if (release.sha512) assert.match(release.sha512, /^[a-f0-9]{128}$/)
@@ -317,6 +343,153 @@ test('一键安装使用平台对应的官方签名包清单，独立组件位�
   checkPackageEntries('antigravity', undefined, 'antigravity')
   for (const path of ['other', 'vendor/../test', 'codebuddy/extra', 'codebuddy.exe', '/vendor/test'])
     assert.throws(() => checkPackageEntries(path, 'vendor', 'codebuddy'))
+})
+
+test('Qoder 归档校验只接受平台入口和已知许可文件，不放宽其他助手的路径规则', () => {
+  const lines = ['LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES', 'PDF-THIRD-PARTY-NOTICES.txt']
+  const mac = ['./', './._qodercli', './qodercli', ...lines.map(s => './' + s)].join('\n')
+  const win = ['qodercli.exe', ...lines].join('\r\n')
+  checkQoderEntries(mac + '\n', 'qodercli')
+  checkQoderEntries(win, 'qodercli.exe')
+  checkQoderEntries(mac.replaceAll('qodercli', 'qoderclicn'), 'qoderclicn')
+  checkQoderEntries(win.replace('qodercli', 'qoderclicn'), 'qoderclicn.exe')
+  assert.throws(() => checkQoderEntries(win, 'qoderclicn.exe'), /archive/)
+  assert.throws(() => checkQoderEntries(mac, 'qoderclicn'), /archive/)
+  assert.throws(() => checkPackageEntries('./qodercli', undefined, 'qodercli'))
+  assert.throws(() => checkQoderEntries('NOTICE\nLICENSE', 'qodercli'), /entry/)
+  for (const path of ['../qodercli', '././qodercli', 'nested/qodercli', '.\\qodercli', 'qodercli.exe:extra',
+    'qodercli ', '/qodercli', 'qodercli', './NOTICE', 'C:\\qodercli', './script.sh']) {
+    assert.throws(() => checkQoderEntries(mac + '\n' + path, 'qodercli'), /archive/)
+    assert.throws(() => checkQoderEntries(win + '\r\n' + path, 'qodercli.exe'), /archive/)
+  }
+})
+
+test('助手组件的网络下载中断只重连同一来源一次，用户取消和校验失败不重试', async t => {
+  const dir = await scratch(t)
+  for (const id of ['buddy', 'doubao', 'qoder', 'qoder-cn']) {
+    const original = packages[id]
+    const pkg = packagePaths(id, 'win32', 'x64', '/test', null, 'C:\\test')
+    packages[id] = { ...pkg, destination: join(dir, id) }
+    try {
+      for (const reason of ['network', 'cancel', 'invalid']) {
+        const cancel = new AbortController()
+        const events = []
+        const stub = t.mock.method(globalThis, 'fetch', async (url, init) => {
+          assert.equal(url, pkg.release.url)
+          assert.equal(init.redirect, 'error')
+          if (reason === 'cancel') cancel.abort()
+          if (reason === 'invalid') return new Response('invalid')
+          throw new TypeError('offline')
+        })
+        await assert.rejects(installPackage(id, cancel.signal, e => events.push(e)),
+          reason === 'cancel' ? { name: 'AbortError' } : reason === 'network' ? /offline/ : /checksum/)
+        assert.equal(stub.mock.callCount(), reason === 'network' ? 2 : 1)
+        assert.equal(events.filter(e => e.retrying).length, reason === 'network' ? 1 : 0)
+        assert.deepEqual(await readdir(dir), [])
+        stub.mock.restore()
+      }
+    } finally { packages[id] = original }
+  }
+})
+
+test('Qoder 国内和国际命令仅接收各自的配置路径，不改变原环境', () => {
+  const env = { QODER_CONFIG_DIR:'global', QODERCN_CONFIG_DIR:'china', HOME:'test' }
+  for (const file of ['qoderclicn.exe', 'qodercn', 'qodercli', 'qoder.exe']) {
+    const actual = cliCommand(join('/bin',file), ['status'], { env })[2].env
+    assert.deepEqual(actual, file.includes('cn') ? { HOME:'test', QODERCN_CONFIG_DIR:'china' } : { HOME:'test', QODER_CONFIG_DIR:'global' })
+  }
+  assert.equal(env.QODER_CONFIG_DIR, 'global')
+  assert.equal(env.QODERCN_CONFIG_DIR, 'china')
+})
+
+test('Qoder 先核验登录布尔值，失败、过期和断网都不会触发登录、试讲或暴露账号', async () => {
+  for (const [output, status] of [
+    ['{"logged_in":false,"name":"private-only"}', 'login_required'],
+    ['{"logged_in":"true","name":"private-only"}', 'error'],
+    ['unknown option --output', 'unsupported'], ['network error', 'network_error'], ['timeout', 'timeout'],
+  ]) {
+    const calls = []
+    const info = await listQoderModels(async (...args) => {
+      calls.push(args.join(' '))
+      if (!output.startsWith('{')) throw Error(output + ' private-only')
+      return output
+    })
+    assert.deepEqual(calls, ['status --output json'])
+    assert.equal(info.status, status)
+    assert.equal(info.loggedIn, status === 'login_required' ? false : null)
+    assert.deepEqual(info.models, [])
+    assert.doesNotMatch(JSON.stringify(info), /private-only/)
+  }
+  const query = raw => listQoderModels(async (...args) => {
+    if (args[0] === 'status') return '{"logged_in":true,"name":"private-only"}'
+    assert.deepEqual(args, ['--list-models'])
+    return raw
+  })
+  const result = await query('{"result":{"models":[{"model_id":"demo-vl"},"auto","demo-vl","bad name","default"]}}')
+  assert.deepEqual(result.models, ['demo-vl'])
+  assert.equal(result.loggedIn, true)
+  assert.doesNotMatch(JSON.stringify(result), /private-only/)
+  assert.deepEqual((await query('Models:\n* qwen-vl  Qwen\nprivate-only\n  glm-5v-turbo')).models, ['qwen-vl', 'glm-5v-turbo'])
+  const late = await query('{"error":"Not logged in. private-only","models":["stale"]}')
+  assert.equal(late.loggedIn, false)
+  assert.deepEqual(late.models, [])
+  assert.doesNotMatch(JSON.stringify(late), /private-only/)
+  const plan = await query('{"error":"CLI access is not available on your plan","models":["stale"]}')
+  assert.equal(plan.status, 'plan_restricted')
+  assert.deepEqual(plan.models, [])
+  const empty = await query('Warning: no models available for your account.\nprivate-only')
+  assert.equal(empty.loggedIn, true)
+  assert.equal(empty.status, 'no_models')
+  assert.deepEqual(empty.models, [])
+  assert.doesNotMatch(JSON.stringify(empty), /private-only/)
+  assert.match(empty.message, /国际版.*固定型号/)
+  const cn = await listQoderModels(async cmd => cmd === 'status' ? '{"logged_in":true}' :
+    'Warning: no models available for your account.', 'qoder-cn')
+  assert.equal(cn.loggedIn, true)
+  assert.equal(cn.status, 'no_models')
+  assert.match(cn.message, /国内版.*固定型号/)
+  assert.doesNotMatch(cn.message, /当前账号没有可用模型|请.*登录/)
+  assert.match(serviceFailure('qoder-cn', 'no models available for your account').message, /国内版.*固定型号/)
+  const denied = await listDoubaoModels(async () => { throw Error('当前套餐不包含命令行服务') })
+  assert.equal(denied.status, 'plan_restricted')
+  assert.equal(denied.loggedIn, null)
+})
+
+test('Qoder 浏览器返回后即便退出码为零仍要确认已登录，取消登录时不继续核验', async t => {
+  const dir = await scratch(t)
+  for (const id of ['qoder', 'qoder-cn']) for (const value of [true, false, null]) {
+    const file = join(dir, id + '-' + value + '.log')
+    const mock = await helper(dir, id + '-' + value, [
+      'const args=process.argv.slice(2).join(" ")',
+      'require("node:fs").appendFileSync(' + JSON.stringify(file) + ',args+"\\n")',
+      'if(args === "login") console.log("private-only")',
+      'else console.log(JSON.stringify({logged_in:' + value + ',user:"private-only"}))',
+    ].join('\n'))
+    const result = loginInBrowser(id, mock, AbortSignal.timeout(8000))
+    if (value) await result
+    else await assert.rejects(result, { message: 'login' })
+    assert.equal(await readFile(file, 'utf8'), 'login\nstatus --output json\n')
+  }
+  const cancel = new AbortController()
+  const exe = await helper(dir, 'cancel-qoder', 'setTimeout(()=>{}, 30000)')
+  const wait = loginInBrowser('qoder', exe, cancel.signal)
+  setTimeout(() => cancel.abort(), 250)
+  await assert.rejects(wait, { name: 'AbortError' })
+})
+
+test('明确的套餐限制、普通登录失败、额度和单个模型权限有不同的恢复方式', () => {
+  for (const id of ['buddy', 'qoder', 'qoder-cn', 'doubao']) {
+    for (const text of ['当前体验版不支持 CLI 使用', 'CLI access is not available on your plan']) {
+      const error = serviceFailure(id, text + ' private-only')
+      assert.equal(error.stage, 'account')
+      assert.match(error.message, /套餐不支持自动备课/)
+      assert.doesNotMatch(error.message, /private-only|CLI|重新登录/)
+    }
+    assert.match(serviceFailure(id, 'not logged in').message, /登录|授权/)
+    assert.doesNotMatch(serviceFailure(id, '403 forbidden').message, /套餐|登录/)
+    assert.match(serviceFailure(id, '积分已用完').message, /额度/)
+    assert.match(serviceFailure(id, 'model not found').message, /模型/)
+  }
 })
 
 test('Codex 和 Antigravity 浏览器授权完成后重查同一组件，失败不返回登录页面或账号信息', async t => {

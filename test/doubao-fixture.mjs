@@ -33,7 +33,17 @@ else if (command === 'model list --json') console.log(JSON.stringify({ is_error:
   { id: 'seed-lite-7b', name: '豆包 2.1 Lite' },
 ] } }))
 else if (log) {
-  assert.ok(command.startsWith('acp serve ') && command.includes('--permission-mode plan'))
+  assert.ok(command.startsWith('acp serve ') && command.includes('--permission-mode default'))
+  const flash = ['ds-flash', 'kimi-flash', 'no-low', 'effort-mismatch', 'effort-permission'].includes(model)
+  const display = model === 'ds-flash' ? 'DeepSeek V4.1 Flash' : flash ? 'Kimi K3.2 Flash' : model
+  let effort = model === 'ds-flash' ? 'low' : 'high'
+  const options = () => [
+    { id: 'model', currentValue: model === 'wrong-model' ? '9' : model,
+      options: [{ value: '9', name: 'Auto' }, { value: model, name: display }] },
+    { id: '_permissions', currentValue: model === 'unsafe-permissions' ? 'always_allow' : 'ask_always' },
+    ...flash ? [{ id: 'effort', currentValue: effort,
+      options: (model === 'no-low' ? ['high'] : ['low', 'high']).map(value => ({ value })) }] : [],
+  ]
   const input = createInterface({ input: process.stdin })
   for await (const line of input) {
     const { id, method, params, result } = JSON.parse(line)
@@ -53,16 +63,24 @@ else if (log) {
       assert.equal(params.cwd, process.cwd())
       assert.deepEqual(readdirSync('.'), [])
       send({ id, result: {
-        sessionId, modes: { currentModeId: model === 'unsafe-mode' ? 'default' : 'plan' },
-        configOptions: [{ id: 'model', currentValue: model === 'wrong-model' ? '9' : model,
-          options: [{ value: '9', name: 'Auto' }] },
-          { id: '_permissions', currentValue: model === 'unsafe-permissions' ? 'always_allow' : 'ask_always' }],
+        sessionId, modes: { currentModeId: model === 'unsafe-mode' ? 'plan' : 'default' },
+        configOptions: options(), _meta: { cwd: model === 'wrong-dir' ? 'private-only' : params.cwd },
       } })
+    } else if (method === 'session/set_config_option') {
+      assert.deepEqual(params, { sessionId, configId: 'effort', value: 'low' })
+      assert.equal(effort, 'high')
+      assert.notEqual(model, 'no-low')
+      assert.deepEqual(readdirSync('.'), [])
+      if (model !== 'effort-mismatch') effort = 'low'
+      const configOptions = options()
+      if (model === 'effort-permission') configOptions[1].currentValue = 'always_allow'
+      update({ sessionUpdate: 'config_option_update', configOptions })
+      send({ id, result: { configOptions } })
     } else {
       assert.equal(method, 'session/prompt')
       assert.equal(params.sessionId, sessionId)
       const files = readdirSync('.').sort()
-      record({ dir: process.cwd(), model, files })
+      record({ dir: process.cwd(), model, files, effort })
       if (model === 'waiting') continue
       if (model === 'inline') {
         assert.equal(params.prompt[0].type, 'image')
@@ -81,7 +99,7 @@ else if (log) {
         if (model === 'quota' || (model === 'quota-lesson' && !vision)) text(quota)
         else if (model === 'permission') send({ method: 'session/request_permission', id: 200, params: { sessionId } })
         else if (model === 'filesystem') send({ method: 'fs/read_text_file', id: 201, params: { sessionId, path: 'private-only' } })
-        else if (model === 'change-mode') update({ sessionUpdate: 'current_mode_update', currentModeId: 'default' })
+        else if (model === 'change-mode') update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' })
         else if (model === 'change-model') update({ sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', currentValue: '9' }] })
         else if (model === 'change-permissions') update({ sessionUpdate: 'config_option_update', configOptions: [{ id: '_permissions', currentValue: 'always_allow' }] })
         else {
@@ -93,10 +111,28 @@ else if (log) {
             const path = join(process.cwd(), model === 'outside' ? '../private-only' : file)
             update({ ...call, sessionUpdate: 'tool_call_update', status: 'completed', locations: [{ path }] })
           }
+          if (!vision) {
+            const extra = { sessionUpdate: 'tool_call', toolCallId: 'extra', title: 'private-only', status: 'pending' }
+            if (model === 'plan-write') {
+              update({ ...extra, kind: 'edit', rawInput: { content: 'private-only' },
+                locations: [{ path: join(process.cwd(), '.plans', 'private-only.md') }] })
+              // 即使后续还有其他异常事件，首个明确原因仍应保留。
+              update({ ...extra, kind: 'other', locations: [] })
+            }
+            if (model === 'empty-path') update({ ...extra, kind: 'read', status: 'completed', locations: [{ path: '' }] })
+            if (model === 'other-tool') update({ ...extra, kind: 'other', status: 'completed', locations: [] })
+            if (model === 'permission-lesson') send({ method: 'session/request_permission', id: 203, params: { sessionId } })
+            if (model === 'wrong-session') send({ method: 'session/update', params: { sessionId: 'private-only', update: extra } })
+          }
           const [first, second] = vision ? images.map(readDigits) : []
           const answer = JSON.stringify(vision ? { first, second } : lessonFor(params.prompt[0].text, images.length))
-          text(answer.slice(0, 18))
-          text(answer.slice(18))
+          if (!vision && model === 'broken-lesson') {
+            // 外层格式错误，仍有可独立解析的 family 和第一页对象。
+            text('{"family":{"opening":"private-only"},"pages":[{"number":1},"coach":{}}]}')
+          } else {
+            text(answer.slice(0, 18))
+            text(answer.slice(18))
+          }
         }
       }
       send({ id, result: { stopReason: 'end_turn' } })

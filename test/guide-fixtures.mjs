@@ -1,4 +1,5 @@
 import { inflateSync } from 'node:zlib'
+import { candidates } from '../catalog.mjs'
 import { card } from '../vision.mjs'
 
 // 从实际发出的 PNG 读数，模拟服务拿不到请求里的预期数字。
@@ -41,5 +42,8 @@ export const sampleLesson = () => ({
 })
 
 export const stubRuntime = {
-  checkTool: async () => {}, checkAccount: async () => {}, runtimeStamp: async () => 'test1', findExecutable: async () => null,
+  checkTool: async () => {}, checkAccount: async () => {}, runtimeStamp: async () => 'test1',
+  discoverModels: async (id, checkImages) => id === 'buddy'
+    ? { detected: true, models: ['hy4std', 'hy4flash', 'other', 'vision-one', 'cannot-read'] }
+    : candidates(id, checkImages),
 }

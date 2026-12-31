@@ -12,6 +12,7 @@ const releases = 'https://github.com/sleevesun/storybook-studio/releases/'
 const maxSize = 512 * 1024 * 1024
 const interval = 12 * 60 * 60 * 1000
 const stable = v => typeof v === 'string' && /^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}$/.test(v)
+export { stable as isStableVersion }
 export class UpdateError extends Error {}
 
 export function isUpgrade(latest, current) {

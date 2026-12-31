@@ -26,7 +26,7 @@ test('豆包附件模式通过真实子进程和本机 HTTP 接口验证试讲�
   const { executable } = await import('../catalog.mjs')
   assert.equal(await executable('doubao'), exe, '只允许启动测试组件')
   const { studio } = await import('../server.mjs')
-  const { localModel } = await import('../local-cli.mjs')
+  const { localModel, jsonResult } = await import('../local-cli.mjs')
   const { card } = await import('../vision.mjs')
   const server = studio({ configDir: root, shelfDir: join(root, 'books'), persistConfig: true })
   await server.hydrate()
@@ -97,13 +97,55 @@ test('豆包附件模式通过真实子进程和本机 HTTP 接口验证试讲�
       assert.equal(current.ready, true)
     }
   })
+  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(s => JSON.parse(s))
+  await t.test('Flash 根据会话支持的档位调低推理强度，确认型号和权限后才写入图片', async () => {
+    for (const model of ['ds-flash', 'kimi-flash', 'no-low']) {
+      assert.deepEqual(await request(model), { first: '2014', second: '9142' })
+      assert.equal((await calls()).at(-1).effort, model === 'no-low' ? 'high' : 'low')
+    }
+    const before = (await calls()).length
+    await assert.rejects(request('effort-mismatch'), /推理强度/)
+    await assert.rejects(request('effort-permission'), /权限|逐次审批/)
+    await assert.rejects(request('wrong-dir'), /目录/)
+    assert.equal((await calls()).length, before)
+  })
+  await t.test('样书两页读完后仍拦截计划写入、空路径、其他工具和额外权限，保留识图通过及首条原因', async () => {
+    for (const [model, reason] of [
+      ['plan-write', /写入计划文件/], ['empty-path', /缺少图片路径/],
+      ['other-tool', /读图以外的工具/], ['permission-lesson', /请求额外权限/], ['wrong-session', /会话不匹配/],
+    ]) {
+      const before = (await calls()).length
+      const events = await post('provider', { ...choice, model, stream: true, test: true })
+      assert.ok(events.some(e => e.check?.stage === 'vision' && e.check.status === 'passed'))
+      const error = events.at(-1)
+      assert.equal(error.stage, 'lesson', error.error)
+      assert.match(error.error, reason)
+      assert.match(error.error, /已核对 2\/2 张图片/)
+      assert.doesNotMatch(error.error, /private-only|\.plans|picture-book-|\.jpg|\.png/)
+      assert.equal((await calls()).length, before + 2)
+      assert.equal((await get('status')).model, choice.model)
+    }
+  })
+  await t.test('豆包讲稿外层格式不完整时不截取嵌套片段，也不自动再发一次样书', async () => {
+    const before = (await calls()).length
+    const events = await post('provider', { ...choice, model: 'broken-lesson', stream: true, test: true })
+    assert.equal(events.at(-1).stage, 'lesson')
+    assert.match(events.at(-1).error, /豆包工作返回的内容格式不完整/)
+    assert.doesNotMatch(events.at(-1).error, /private-only/)
+    assert.equal((await calls()).length, before + 2)
+    assert.equal((await get('status')).model, choice.model)
+    const ok = { pages: [{ number: 1, script: 'Here is a } character.' }] }
+    assert.deepEqual(jsonResult('讲稿\n' + JSON.stringify(ok) + '\n结束', 'doubao'), ok)
+    assert.throws(() => jsonResult('{"pages":[{"number":1}', 'doubao'), /格式不完整/)
+    assert.throws(() => jsonResult('{"pages":[]} {"pages":[]}', 'doubao'), /格式不完整/)
+  })
   await t.test('额外权限、外部路径、非读图工具、漏读书页和错误模式均不能通过', async () => {
     for (const model of ['permission', 'filesystem', 'command', 'outside', 'partial', 'change-mode', 'change-model', 'change-permissions'])
       await assert.rejects(request(model), { stage: 'vision', message: /未读全|未授予额外权限/ })
     await assert.rejects(request('wrong-model'), { stage: 'account', message: /没有选中/ })
     await assert.rejects(request('9'), { stage: 'account', message: /自动路由/ })
-    await assert.rejects(request('unsafe-permissions'), { stage: 'tool', message: /只读模式/ })
-    await assert.rejects(request('unsafe-mode'), { stage: 'tool', message: /只读模式/ })
+    await assert.rejects(request('unsafe-permissions'), { stage: 'tool', message: /逐次审批/ })
+    await assert.rejects(request('unsafe-mode'), { stage: 'tool', message: /逐次审批/ })
     assert.deepEqual(await request('inline'), { inline: true })
     for (const row of (await readFile(log, 'utf8')).trim().split('\n'))
       await assert.rejects(access(JSON.parse(row).dir), { code: 'ENOENT' })

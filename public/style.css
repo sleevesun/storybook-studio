@@ -1229,7 +1229,7 @@ dialog.zoom[open] {
 .toolDiscovery details[open] summary { color: var(--ink); font-weight: 550; }
 #pickArea[aria-busy] { opacity: .7; }
 /* WebKit 会把选项的完整宽度计入外层滚动区域，长型号只在选择框内省略。 */
-#pickArea select, #guidedPicker select { overflow: hidden; text-overflow: ellipsis; }
+#pickArea select, .assistantModel select { overflow: hidden; text-overflow: ellipsis; }
 @media (min-width: 660px) {
   #pickArea[data-source="local"]:has(#source) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1246,7 +1246,6 @@ dialog.zoom[open] {
   #modelChecks li { gap: 4px; font-size: 12px; }
   #modelChecks b { width: 18px; height: 18px; }
   #modelChecks li:not(:last-child)::after { margin: 0 6px 0 2px; }
-  #stab-model .prefHead { flex-wrap: wrap; gap: 6px; }
   #stab-model .sourceTabs button { padding: 0 6px; font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1511,8 +1510,6 @@ details.absent p{margin-top:5px}
 @media (max-width: 355px) {
   .settingsTabs { gap: 0; }
   .settingsTabs button { font-size: 12px; }
-  #stab-model .prefHead h3 { font-size: 15px; }
-  #stab-model .prefHead button { padding-inline: 6px; font-size: 12px; }
   #stab-model .sourceTabs svg { display: none; }
   #stab-model .endRow { gap: 6px; }
   #stab-model .endRow button { padding-inline: 9px; }
@@ -1537,59 +1534,135 @@ details.absent p{margin-top:5px}
 /* 备课助手和高级设置共享同一套检测进度与按钮。 */
 #advancedModel, #assistantArea, .prepAssistant { display:grid; gap:12px; min-width:0 }
 #assistantArea:empty { display:none }
-#guidedPicker { min-width:0; font-size:14px; font-weight:550; }
-#guidedPicker summary { cursor:pointer; color:var(--dim); padding-block:6px }
-#guidedPicker select { min-width:0; margin-top:6px; font-weight:400; }
-#assistantArea [data-start-back] { justify-self:start; padding-inline:0 }
-#guidedPicker select:disabled { color:var(--dim); opacity:1; -webkit-text-fill-color:var(--dim); }
-.startOptions { display:grid; gap:10px }
-.startOption {
-  padding:16px; justify-content:space-between; gap:16px; text-align:left; white-space:normal;
-  border:1px solid var(--line); border-radius:14px;
+#modal.wide:has(#stab-model:not([hidden])) { width:min(840px,92vw) }
+#stab-model { grid-template-columns:minmax(0,1fr) }
+#assistantToolbar, #assistantFooter, .assistantTools, #assistantCurrent {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0;
 }
-.startOption svg { color:var(--muted); flex:none }
-.startOption small { display:block; color:var(--dim); font-size:14px; line-height:1.55; margin-top:4px }
-.startOption strong { font-size:16px; font-weight:600 }
-.startOption:hover { background:var(--hover) }
-.startOption[data-start="free"] { background:var(--guide-paper); color:var(--guide-text); border-color:transparent }
-.assistantList { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
-.assistantChoice {
-  min-width:0; text-align:left; white-space:normal; justify-content:space-between;
-  border:1px solid var(--line); border-radius:13px; padding:12px 15px; gap:6px;
+#assistantToolbar, #assistantFooter { justify-content:space-between }
+#assistantToolbar {
+  position:sticky; top:0; z-index:2; background:var(--card); padding-block:8px; margin-block:-8px;
 }
-.assistantChoice > span { min-width:0; overflow-wrap:anywhere }
-.assistantChoice strong { display:block; font-size:15px; font-weight:600; line-height:1.4 }
-.assistantChoice[data-assistant="opencode-free"] { grid-column:1/-1 }
-.assistantChoice[data-assistant="opencode-free"] > span {
-  display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 12px;
+#dialogform:has(#stab-model:not([hidden])) .body { padding-top:0; scroll-padding-top:60px }
+#dialogform:has(#stab-model:not([hidden])) .settingsTabs { margin-top:16px }
+@media (max-width:700px) {
+  #dialogform:has(#stab-model:not([hidden])) .body { scroll-padding-top:104px }
 }
-.assistantChoice[data-assistant="opencode-free"] small { margin:0 }
-.assistantChoice em {
-  display:inline-block; font-size:12px; font-style:normal; font-weight:550; margin-inline-start:8px;
-  color:var(--guide-text); background:var(--soft); border-radius:6px; padding:2px 6px; vertical-align:1px;
+@media (max-height:480px) {
+  #assistantToolbar { position:static; box-shadow:none }
+  #dialogform:has(#stab-model:not([hidden])) .body { scroll-padding-top:0 }
 }
-.assistantChoice small { display:block; font-size:13px; line-height:1.5; margin-top:3px }
-.assistantChoice .passed { color:var(--guide-text); font-weight:550 }
-.assistantChoice i {
-  width:18px; height:18px; display:grid; place-items:center; flex:none;
-  border-radius:50%; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dim) 38%,transparent);
+#assistantCurrent { flex:1 1 300px; color:var(--dim); font-size:14px; row-gap:2px }
+#assistantCurrent strong { color:var(--ink); overflow-wrap:anywhere; font-weight:600 }
+#assistantMessage { font-size:13px; color:var(--dim); overflow-wrap:anywhere }
+#assistantMessage:empty { display:none }
+#assistantArea {
+  container:assistants / inline-size; grid-template-columns:minmax(0,1fr); gap:16px;
+  --verified:#107656; --columns:minmax(154px,1fr) minmax(108px,.6fr) minmax(160px,1.14fr) minmax(123px,.72fr);
 }
-.assistantChoice:not([aria-pressed=true]) svg { visibility:hidden }
+:root[data-theme=dark] #assistantArea { --verified:#8cdaba }
+@media (prefers-color-scheme:dark) {
+  :root[data-theme=auto] #assistantArea { --verified:#8cdaba }
+}
+.assistantGroup, .assistantGroup li, .assistantRow > * { min-width:0 }
+.assistantColumns, .assistantRow {
+  display:grid; grid-template-columns:var(--columns); align-items:center; column-gap:12px;
+  padding-inline:16px; font-size:14px;
+}
+.assistantColumns { color:var(--dim); font-size:13px; margin:0 1px 7px }
+.assistantColumns h3 { font-size:14px; color:var(--ink); font-weight:600 }
+.assistantColumns span:last-child { text-align:right }
+.assistantList { margin:0; list-style:none; padding:0; border:1px solid var(--line); border-radius:12px }
+.assistantList > li + li { border-top:1px solid var(--line) }
+.assistantRow { min-height:70px; padding-block:10px }
+.assistantRow.isCurrent { background:color-mix(in srgb,var(--mark) 23%,transparent) }
+.assistantList > li:first-child .assistantRow { border-top-left-radius:11px; border-top-right-radius:11px }
+.assistantList > li:last-child .assistantRow { border-bottom-left-radius:11px; border-bottom-right-radius:11px }
+.assistantName { justify-self:start; justify-content:start; min-height:44px; gap:11px; text-align:left; max-width:100% }
+.assistantName > span { min-width:0 }
+.assistantName strong, .assistantName small { display:block; white-space:normal; overflow-wrap:anywhere }
+.assistantName strong { font-size:15px; font-weight:600; line-height:1.35 }
+.assistantName small { font-size:12px; line-height:1.45; margin-top:2px }
+.assistantLogo { width:28px; height:28px; flex:none }
+.assistantLogo.otherLogo { display:grid; place-items:center; border-radius:8px; background:var(--soft); color:var(--strong) }
+.assistantState, .assistantPlaceholder, .assistantLoading { font-size:13px; color:var(--dim); overflow-wrap:anywhere }
+.assistantState.passed { color:var(--verified); font-weight:550 }
+.assistantState.failed { color:var(--star) }
+.pendingModel { margin-right:auto }
+#assistantTarget { font-size:14px; overflow-wrap:anywhere; font-weight:600 }
+.assistantRow:has([aria-expanded=true]) .mainAction { background:var(--contrast); color:var(--ink); border-color:var(--line) }
+.assistantModel select {
+  height:36px; padding:4px 28px 4px 10px; border-radius:7px; font-size:14px;
+  background-color:var(--contrast); background-position:right 8px center; cursor:pointer;
+}
+.assistantActions { display:flex; justify-content:flex-end; align-items:center }
+#stab-model .assistantTools .chip, .assistantAction, #assistantInline :is(.primary,.chip) {
+  min-height:36px; padding:4px 12px; border-radius:7px; gap:6px; font-size:14px; font-weight:550;
+  white-space:normal; max-width:100%; overflow-wrap:anywhere;
+}
+.assistantAction { border:1px solid color-mix(in srgb,var(--line),var(--ink) 9%); background:var(--contrast) }
+.assistantAction.mainAction { background:var(--active); color:var(--contrast); border-color:var(--active) }
+.assistantAction.activeAssistant, .assistantNotice .assistantAction {
+  padding-inline:0; background:transparent; border:0; min-height:32px;
+}
+.assistantAction.activeAssistant { font-weight:600 }
+.activeAssistant svg { background:#eb691d; color:white; border-radius:50%; padding:2px; width:17px; height:17px; stroke-width:3 }
+.assistantNotice {
+  display:flex; flex-wrap:wrap; gap:4px 14px; padding:0 16px 8px; justify-content:flex-end;
+  align-items:center; color:var(--dim); font-size:13px; overflow-wrap:anywhere;
+}
+.assistantNotice .assistantAction { color:var(--strong); font-size:13px }
+#assistantInline { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0 }
+.assistantList #assistantInline {
+  padding:12px 16px; border-top:1px dashed var(--line); background:color-mix(in srgb,var(--hover) 46%,transparent);
+}
+.assistantList > li:last-child #assistantInline { border-radius:0 0 11px 11px }
+.assistantList #testStatus:not(.bad,.good,.checking) { background:none; color:var(--ink); padding:0; font-size:14px }
+#assistantInline #testStatus.bad { background:color-mix(in srgb,var(--star) 8%,transparent); color:var(--star) }
 @media (hover:hover) {
-  .assistantChoice:not(:disabled):hover { background:var(--hover) }
-  .modeSwitch:hover,.assistantMore:hover,.officialLink:hover { color:var(--strong) }
+  .assistantName:not(:disabled):hover, .assistantAction:not(:disabled):hover { color:var(--strong); border-color:var(--strong) }
+  .assistantAction.mainAction:not(:disabled):hover { background:var(--strong); color:var(--contrast) }
+  .assistantNotice .assistantAction:hover, .assistantName:hover strong { text-decoration:underline; text-underline-offset:4px }
+  .assistantModel select:not(:disabled):hover { border-color:var(--strong) }
 }
-.assistantChoice[aria-pressed=true] {
-  background:var(--soft); border-color:color-mix(in srgb,var(--accent) 72%,var(--card));
+@container assistants (max-width:625px) {
+  .assistantColumns { grid-template-columns:1fr; padding-inline:10px }
+  .assistantColumns span { display:none }
+  .assistantRow { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; padding:10px 12px 13px }
+  .assistantState { justify-self:end; text-align:right; max-width:116px }
+  .assistantName { gap:8px }
+  .assistantLogo { width:24px; height:24px }
+  .assistantName strong { font-size:14px }
+  .assistantActions .assistantAction { min-height:42px; padding-inline:9px }
+  .assistantActions .activeAssistant { padding-right:0 }
+  .assistantList #assistantInline { padding:12px }
+  .assistantNotice { padding-inline:12px }
 }
-.assistantChoice[aria-pressed=true] i { color:var(--card); background:var(--accent); box-shadow:none }
+@container assistants (max-width:304px) {
+  .assistantRow { grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:10px }
+  .assistantName { gap:6px }
+  .assistantState { max-width:92px }
+  .assistantModel:has(select), .assistantModel:has(select) + .assistantActions { grid-column:1/-1 }
+  .assistantModel:has(select) + .assistantActions .assistantAction { width:100% }
+}
+@media (max-width:620px) {
+  #assistantCurrent { flex-basis:100% }
+  #stab-model .assistantTools .chip { font-size:13px; min-height:40px; padding-inline:10px }
+  .assistantTools { justify-content:space-between; width:100% }
+}
+#assistantComponent {
+  display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:6px 12px;
+  min-width:0; color:var(--dim); font-size:13px; line-height:1.5
+}
+#componentStatus { flex:1 1 160px; min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+#componentAction { min-height:34px; margin-left:auto; max-width:100%; white-space:normal; overflow-wrap:anywhere }
 .modeSwitch,.assistantMore,.officialLink {
   min-height:40px; font-size:14px; gap:6px; color:var(--dim); justify-self:start;
 }
 .officialLink { display:inline-flex; align-items:center; color:var(--strong); text-underline-offset:4px }
 .assistantMore { min-height:32px; justify-self:center; margin-block:-4px }
 .assistantMore[aria-expanded=true] svg { transform:rotate(180deg) }
-#assistantExtras { display:flex; align-items:center; justify-content:flex-end; min-width:0 }
+#assistantExtras { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:flex-end; min-width:0 }
 #trialResult { min-width:0 }
 .trialSample { font-size:14px; line-height:1.5; overflow-wrap:anywhere }
 .trialSample summary { width:fit-content; padding-block:4px; cursor:pointer; font-weight:550; color:var(--strong) }
@@ -1624,7 +1697,7 @@ details.absent p{margin-top:5px}
 }
 .assistantCommand .chip { min-width:58px; min-height:30px; padding:3px 7px; font-size:12px }
 /* 扫码期间让出助手列表的空间，避免悬浮操作栏压在二维码上。 */
-#stab-model:has(#loginImage:not([hidden])) :is(.prefHead,#assistantArea,#guidedPicker,#assistantHelp,.endRow .grow) { display:none }
+#stab-model:has(#loginImage:not([hidden])) :is(#assistantComponent,#assistantHelp,.endRow .grow) { display:none }
 #stab-model:has(#loginImage:not([hidden])) .endRow { position:static; justify-content:center }
 #stab-model:has(#loginImage:not([hidden])) #testStatus { text-align:center }
 .loginQR {
@@ -1633,9 +1706,8 @@ details.absent p{margin-top:5px}
 }
 .prepAssistant { gap:8px; justify-items:start }
 .prepAssistant .chip { min-height:38px }
-#stab-model .endRow { margin-top:1px }
+#stab-model .endRow { margin-top:1px; scroll-margin-block-end:12px }
 #stab-model .endRow .primary { min-height:44px }
-#stab-model .prefHead button { min-height:36px }
 #stab-model .endRow:has(#stopProbe:not([hidden])) .modeSwitch { display:none }
 #stab-audio { min-width:0; grid-template-columns:minmax(0,1fr) }
 .companionHelp {
@@ -1648,10 +1720,6 @@ details.absent p{margin-top:5px}
   #modal :is(.stabPane,.prepAssistant) :is(input:not([type=checkbox]), select) { font-size:16px; min-height:44px }
 }
 @media (max-width:500px) {
-  .assistantList { gap:8px }
-  .assistantChoice { padding:10px; align-items:flex-start }
-  .assistantChoice i { margin-top:2px; width:16px; height:16px }
-  .assistantChoice strong { font-size:14px }
   #stab-model .endRow { gap:8px }
   #stab-model .endRow .primary { padding:0 12px }
   #stab-model .endRow:has(#probe:not([hidden])) .primary { flex-basis:100% }
@@ -1662,10 +1730,6 @@ details.absent p{margin-top:5px}
   #stab-model .endRow { justify-content:space-between }
   #stab-model .endRow .primary { flex:auto }
   #stab-model .endRow:has(#stopProbe:not([hidden])) .primary { display:none }
-  .assistantList { grid-template-columns:minmax(0,1fr) }
-  .assistantChoice { align-items:center; min-height:52px; padding:8px 12px }
-  .assistantChoice > span { display:flex; flex-wrap:wrap; gap:2px 10px; align-items:center }
-  .assistantChoice small { margin-top:0 }
   #modelChecks li { gap:2px; white-space:nowrap }
   #modelChecks li:not(:last-child)::after { margin-inline:2px }
   #modelChecks b { width:16px; height:16px }

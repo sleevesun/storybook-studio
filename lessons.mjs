@@ -415,7 +415,7 @@ export async function prepare(
   const assist = mode === 'assist'
   const adult = data.parentLevel ?? 0, stage = data.stage ?? 0
   validate(Number.isInteger(adult) && parentHelp[adult] && Number.isInteger(stage) && stageTips[stage])
-  const hy4 = ['buddy', 'workbuddy'].includes(data.provider) && /^hy4/i.test(data.model)
+  const hy4 = data.provider === 'buddy' && /^hy4/i.test(data.model)
   const total = single || assist ? data.total : images.length
   if (assist) validate(Number.isInteger(total) && total >= images.length && total <= 64 &&
     Array.isArray(data.sources) && data.sources.length === images.length)

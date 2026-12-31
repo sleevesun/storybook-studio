@@ -35,11 +35,60 @@ async function start(t, options = {}) {
   return { dir, server, post, get, request, origin }
 }
 
+test('WorkBuddy 在试讲、跳过检测、复用和正式备课前重新检查多模态能力', async t => {
+  let models = [b.model], calls = 0
+  const app = await start(t, {
+    discoverModels: async id => {
+      assert.equal(id, 'buddy')
+      return { detected: true, models }
+    },
+    invoke: async () => { calls++; return sample() },
+  })
+  for (const action of [{ test: true }, { skipVerify: true }]) {
+    const blocked = await app.post({ ...b, model: 'text-only', ...action })
+    assert.match(blocked.error, /直接读图/)
+    assert.equal((await app.get()).provider, a.provider)
+  }
+  assert.equal(calls, 0)
+  assert.equal((await app.post({ ...b, test: true })).ready, true)
+  assert.equal(calls, 1)
+  models = ['another-vision']
+  const blocked = await app.request('prepare', b)
+  assert.equal(blocked.status, 400)
+  assert.match((await blocked.json()).error, /直接读图/)
+  await app.post({ ...a, skipVerify: true })
+  assert.match((await app.post({ ...b, useChecked: true })).error, /直接读图/)
+  assert.equal((await app.get()).provider, a.provider)
+  assert.equal(calls, 1)
+})
+
 test('账号服务停用要优先于格式错误，正常故事里的相同文字不误报', () => {
   const text = 'This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.'
   assert.throws(() => jsonResult(text, 'agy'), e => e.stage === 'account' && /停用/.test(e.message) && !/JSON/.test(e.message))
   assert.deepEqual(jsonResult(JSON.stringify({ script: text }), 'agy'), { script: text })
   assert.throws(() => jsonResult('invalid data', 'agy'), /结构化结果/)
+})
+
+test('旧 WorkBuddy 选择迁移到独立 CLI，保留型号但不转移桌面授权和试讲记录', async t => {
+  let requests = 0
+  const app = await start(t, { invoke: async () => { requests++; return sample() } })
+  for (const legacy of ['workbuddy', 'workbuddy-desktop']) {
+    const choice = legacy + '|keep-vl'
+    await writeFile(join(app.dir, 'config.json'), JSON.stringify({
+      choice, verificationVersion: 2, verification: 'verified', verifiedModels: [choice],
+      lessonChecks: [{ provider: legacy, model: 'keep-vl', stamp: 'test1', checkedAt: Date.now() }],
+    }))
+    await app.server.hydrate()
+    const status = await app.get()
+    assert.equal(status.provider, 'buddy')
+    assert.equal(status.model, 'keep-vl')
+    assert.equal(status.verification, 'expired')
+    assert.ok(!status.ready && !status.visionReady)
+    assert.equal((await app.request('prepare', { provider: 'buddy', model: 'keep-vl' })).status, 409)
+    assert.equal((await app.request('models/' + legacy)).status, 404)
+    assert.equal((await app.request('provider', { provider: legacy, model: 'keep-vl' })).status, 400)
+  }
+  assert.equal(requests, 0)
 })
 
 test('四级检测跑正式的两页备课，同一模型，校验落盘，重启只恢复相同版本的记录', async t => {
@@ -131,6 +180,9 @@ test('助手安装和登录只接受确认后的固定操作，拒绝外部参�
     { provider: 'doubao', action: 'login', confirm: false },
     { provider: 'doubao', action: 'install', confirm: true, url: 'https://example.org/' },
     { provider: 'buddy', action: 'login', confirm: true, args: ['unexpected'] },
+    { provider: 'qoder', action: 'login', confirm: false },
+    { provider: 'qoder', action: 'install', confirm: true, url: 'https://example.org/' },
+    { provider: 'qoder', action: 'login', confirm: true, args: ['unexpected'] },
     { provider: 'workbuddy', action: 'install', confirm: true },
     { provider: 'opencode-free', action: 'login', confirm: true },
     { provider: 'opencode-free', action: 'install', confirm: true, url: 'https://example.org/' },
@@ -139,11 +191,76 @@ test('助手安装和登录只接受确认后的固定操作，拒绝外部参�
     { provider: 'toString', action: 'install', confirm: true },
     { provider: 'workbuddy', action: 'login', confirm: true },
     { provider: 'doubao', action: 'other', confirm: true },
+    { provider: 'doubao', action: 'update', confirm: true },
+    { provider: 'buddy', action: 'check-update', confirm: true, version: '1.0.0' },
+    { provider: 'qoder', action: 'update', confirm: true, version: '../../elsewhere' },
+    { provider: 'buddy', action: 'update', confirm: true, version: '2.0.0', url: 'https://example.org/' },
+    { provider: 'codex', action: 'update', confirm: true, version: '2.0.0' },
   ]) assert.equal((await request('assistant/setup', data)).status, 400)
   assert.equal((await fetch(origin + '/api/assistant/setup', {
     method: 'POST', headers: { Origin: 'https://example.org', 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider: 'doubao', action: 'install', confirm: true }),
   })).status, 403)
+})
+
+test('重新登录只使对应组件的旧验证失效，安装、取消、切换和旧窗口都不能自动试讲', async t => {
+  let calls = 0, cancelled = false
+  const app = await start(t, {
+    setup: async () => { if (cancelled) throw new ServiceError('已取消') },
+    invoke: async () => { calls++; return sample() },
+  })
+  const q = { provider: 'qoder', model: 'demo-vl' }
+  const setup = async (provider, action) => {
+    const response = await app.request('assistant/setup', { provider, action, confirm: true })
+    return JSON.parse((await response.text()).trim().split('\n').at(-1))
+  }
+  await app.post(b)
+  await app.post({ ...q, model: 'other' })
+  await app.post(q)
+  assert.equal(calls, 3)
+  assert.equal((await setup('qoder', 'install')).result.done, true)
+  cancelled = true
+  assert.match((await setup('qoder', 'login')).error, /已取消/)
+  assert.equal((await app.get()).ready, true)
+  cancelled = false
+  assert.equal((await setup('qoder', 'login')).result.done, true)
+  const status = await app.get()
+  assert.equal(status.provider, 'qoder')
+  assert.equal(status.ready, false)
+  assert.equal(status.verification, 'expired')
+  await app.server.hydrate()
+  assert.equal((await app.get()).verification, 'expired')
+  assert.equal((await app.request('prepare', q)).status, 409)
+  assert.match((await app.post({ ...q, useChecked: true })).error, /已失效/)
+  assert.match((await app.post({ ...q, model: 'other', useChecked: true })).error, /已失效/)
+  assert.equal((await app.post({ ...b, useChecked: true })).ready, true)
+  assert.equal((await setup('qoder', 'login')).result.done, true)
+  assert.equal((await app.get()).provider, 'buddy')
+  assert.equal((await app.get()).ready, true)
+  assert.equal(calls, 3)
+  assert.equal((await app.post({ ...q, test: true })).ready, true)
+  assert.equal(calls, 4)
+})
+
+test('两个 Qoder 站点的同名模型不共用试讲记录，国内版登录不影响国际版', async t => {
+  let calls = 0
+  const app = await start(t, {
+    setup: async id => { assert.equal(id, 'qoder-cn') },
+    invoke: async () => { calls++; return sample() },
+  })
+  const cn = { provider:'qoder-cn', model:'efficient' }
+  const international = { provider:'qoder', model:'efficient' }
+  assert.equal((await app.post(international)).ready, true)
+  assert.match((await app.post({ ...cn, useChecked:true })).error, /已失效/)
+  assert.equal((await app.post(cn)).ready, true)
+  assert.equal((await app.post({ ...international, useChecked:true })).ready, true)
+  const login = await app.request('assistant/setup', { provider:cn.provider, action:'login', confirm:true })
+  assert.equal(JSON.parse((await login.text()).trim().split('\n').at(-1)).result.done, true)
+  await app.server.hydrate()
+  assert.equal((await app.get()).provider, international.provider)
+  assert.equal((await app.get()).ready, true)
+  assert.match((await app.post({ ...cn, useChecked:true })).error, /已失效/)
+  assert.equal(calls, 2)
 })
 
 test('免费模型未给出等待时间时保留已通过的试讲，模型失效仍需重新验证', async t => {
@@ -484,4 +601,48 @@ test('客户端本页讲读要求不含书库或家庭资料，回复只作预�
   ]) assert.equal((await call(data)).status, 400)
   assert.equal(calls, 0)
   assert.deepEqual(await get(), before)
+})
+
+test('组件预览和失败保留原试讲，成功切换只让该助手重新试讲，不改变默认助手和模型', async t => {
+  let calls = 0, fail = false, changed = false
+  const version = '12.3.4'
+  const app = await start(t, {
+    setup: async (id, action, signal, report, expected) => {
+      if (action === 'check-update') return { version, size: 32999444, available: true }
+      assert.equal(action, 'update')
+      assert.equal(expected, version)
+      if (fail) throw new ServiceError('更新未完成')
+      report({ percent: 50 })
+      return { changed, version }
+    },
+    invoke: async () => { calls++; return sample() },
+  })
+  await app.post(a)
+  await app.post(b)
+  const setup = async (provider, action) => {
+    const response = await app.request('assistant/setup', { provider, action, confirm: true,
+      ...(action === 'update' ? { version } : {}) })
+    return JSON.parse((await response.text()).trim().split('\n').at(-1))
+  }
+  const preview = await setup('buddy', 'check-update')
+  assert.deepEqual(preview.result, { done: true, version, size: 32999444, available: true })
+  assert.equal((await app.get()).ready, true)
+  assert.equal((await setup('buddy', 'update')).result.changed, false)
+  fail = true
+  assert.match((await setup('buddy', 'update')).error, /未完成/)
+  assert.equal((await app.get()).ready, true)
+  fail = false
+  changed = true
+  assert.equal((await setup('doubao', 'update')).result.changed, true)
+  assert.equal((await app.get()).ready, true)
+  assert.equal((await setup('buddy', 'update')).result.changed, true)
+  await app.server.hydrate()
+  const status = await app.get()
+  assert.equal(status.provider, b.provider)
+  assert.equal(status.model, b.model)
+  assert.equal(status.verification, 'expired')
+  assert.ok(!status.ready && !status.visionReady)
+  assert.equal((await app.request('prepare', b)).status, 409)
+  assert.equal((await app.post({ ...a, useChecked: true })).ready, true)
+  assert.equal(calls, 2)
 })

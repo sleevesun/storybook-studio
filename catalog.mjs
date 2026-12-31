@@ -1,11 +1,13 @@
-import { access, mkdtemp, readdir, rm, rmdir, stat } from 'node:fs/promises'
+import { access, mkdtemp, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { delimiter, join, isAbsolute } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { runtimeDefinitions, runtimeById, workBuddyBundleFor, workBuddyBundles } from './runtimes.mjs'
-import { packages } from './assistant-packages.mjs'
+import { runtimeDefinitions, runtimeById } from './runtimes.mjs'
+import { isQoder, qoderChannels } from './assistant-releases.mjs'
+import { managedPackage, packages } from './assistant-packages.mjs'
+import { supportsUpdates } from './assistant-updates.mjs'
 import { freeEnvironment, freeModelId, freeVisionModels, openCodeIds, readFreeCatalog } from './opencode-free.mjs'
 
 const execute = promisify(execFile)
@@ -68,6 +70,7 @@ const envKeys = [
   'CODEBUDDY_HOME',
   'CODEBUDDY_CONFIG_DIR',
   'QODER_CONFIG_DIR',
+  'QODERCN_CONFIG_DIR',
   'ANTHROPIC_CONFIG_DIR',
   'CLAUDE_CONFIG_DIR',
   'HTTPS_PROXY',
@@ -95,6 +98,7 @@ const extraFolders = isWin
       join(home, '.bun', 'bin'),
       join(home, '.opencode', 'bin'),
       join(home, '.qoder', 'bin'),
+      join(home, '.qoder-cn', 'bin'),
       join(process.env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'),
       join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'pnpm'),
       join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Programs', 'Ollama'),
@@ -104,6 +108,7 @@ const extraFolders = isWin
       join(home, '.bun', 'bin'),
       join(home, '.opencode', 'bin'),
       join(home, '.qoder', 'bin'),
+      join(home, '.qoder-cn', 'bin'),
       join(home, '.npm-global', 'bin'),
       join(home, '.volta', 'bin'),
       join(home, 'Library', 'pnpm'),
@@ -125,10 +130,10 @@ if (isWin && safeEnv.Path) safeEnv.Path = safeEnv.PATH
 // 仅用于固定选项、已校验的模型 ID 和本机路径，提示词始终走标准输入。
 export function cliCommand(exe, args, options) {
   const settings = { windowsHide: true, env: safeEnv, ...options }
-  // 只为已知的 WorkBuddy 随包脚本选择它的专用模块，不修改独立 CLI 的环境。
-  if (workBuddyBundleFor(exe)) {
-    const env = { ...settings.env, CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' }
-    return [process.execPath, [exe, ...args], { ...settings, env }]
+  // 第三方工具可能兼容另一个站点的环境变量。只传当前版本的配置路径。
+  if (/(?:^|[\\/])qoder(?:cli)?(?:cn)?(?:\.(?:cmd|bat|exe))?$/i.test(exe)) {
+    settings.env = { ...settings.env }
+    delete settings.env[/cn(?:\.(?:cmd|bat|exe))?$/i.test(exe) ? 'QODER_CONFIG_DIR' : 'QODERCN_CONFIG_DIR']
   }
   if (!isWin || !/\.(cmd|bat)$/i.test(exe)) return [exe, args, settings]
   if (/["\0\r\n]/.test(exe)) throw new ServiceError('命令行工具路径无效。', 'tool')
@@ -183,51 +188,64 @@ async function findPackagedCodex() {
   }
 }
 
-function buddyModels(help) {
-  const line = help.match(/Currently supported:\s*\(([^)]+)\)/i)?.[1]
-  return line ? line.split(',').map(x => x.trim())
-    .filter(x => !/^(?:deepseek-v4-pro|minimax-m2|glm-4\.5-air|hy4flash-free)/i.test(x)) : []
+// CodeBuddy 2.192 的 supportsImages 也包含由 ViewImage 转述的型号。优先使用
+// 组件声明的直传模式。没有此字段时，按组件 non-multimodal-models 的排除项
+// 和明确的原生多模态说明筛选。仅有型号、支持图片标志或过往试讲记录都不够。
+function buddyDirectImages(model) {
+  if (model.disabled || model.disabledMultimodal || model.supportsImages === false ||
+      (model.maxImageCount != null && !(model.maxImageCount >= 2))) return false
+  if (model.imageInputMode != null) return model.imageInputMode === 'direct'
+  if (model.supportsImages !== true) return false
+  const description = [model.descriptionZh, model.descriptionEn, model.description].filter(s => typeof s === 'string').join(' ')
+  if (/非原生|不支持|仅文本|纯文本|转述|text[- ]only|non[- ]native|not (?:a |support )?native|relay/i.test(description)) return false
+  if (/^(?:glm-5\.3-flashx?|hy4-dev)(?:-|$)/i.test(model.id)) return true
+  if (/^(?:hy[34]|glm-5\.[123]|deepseek-v4-(?:flash|pro))(?:-|$)/i.test(model.id)) return false
+  return /原生(?:多模态|视觉)|\bnative(?:ly)? (?:multimodal|vision|image input)\b/i.test(description)
 }
 
-// 内置脚本只读版本时不加载运行模块。隔离用户配置，用 --help 核对备课所需的参数。
-async function probeBundle(entry) {
-  const cwd = await mkdtemp(join(tmpdir(), 'studio-buddy-'))
-  try {
-    const env = {
-      ...safeEnv, HOME: cwd, USERPROFILE: cwd, APPDATA: cwd, LOCALAPPDATA: cwd,
-      TEMP: cwd, TMP: cwd, CODEBUDDY_HOME: cwd, CODEBUDDY_CONFIG_DIR: cwd, NO_COLOR: '1',
+export function buddyImageModels({ rawModels, availableModels } = {}) {
+  if (!Array.isArray(rawModels) || !Array.isArray(availableModels)) return []
+  const available = new Set(availableModels.filter(m => !m?.disabled).map(m => m?.modelId))
+  const models = new Set()
+  for (const model of rawModels) {
+    const id = model?.id
+    if (!available.has(id) || typeof id !== 'string' || !modelPattern.test(id) ||
+        automaticModel(id) || /^(?:default|primary|fast|balanced|deep)-model$/i.test(id)) continue
+    if (buddyDirectImages(model)) models.add(id)
+  }
+  return [...models].slice(0, 150)
+}
+
+const buddyListRequest = { type: 'control_request', request_id: 'studio-models', request: { subtype: 'get_available_models' } }
+
+function buddyListResponse(stdout) {
+  for (const line of stdout.split('\n')) {
+    let event
+    try { event = JSON.parse(line) } catch { continue }
+    if (event?.type !== 'control_response' || event.response?.request_id !== buddyListRequest.request_id) continue
+    const { subtype, response, error } = event.response
+    if (subtype !== 'success') throw new ServiceError(typeof error === 'string' ? error : '无法读取模型')
+    if (Array.isArray(response?.rawModels) && Array.isArray(response.availableModels)) {
+      const models = buddyImageModels(response)
+      // 只还原型号的官方大小写，不把组件配置、备注或账号自定义名称传给界面。
+      const modelLabels = {}
+      for (const item of response.rawModels) {
+        if (models.includes(item?.id) && typeof item.name === 'string' && item.name.toLowerCase() === item.id.toLowerCase())
+          modelLabels[item.id] = item.name
+      }
+      return { models, modelLabels }
     }
-    const { stdout } = await execute(...cliCommand(entry, ['--help'], { cwd, env, timeout: 8000 }))
-    const required = ['--print', '--model', '--input-format', '--output-format', 'stream-json',
-      '--tools', '--strict-mcp-config', '--setting-sources', '--no-session-persistence']
-    return required.every(flag => stdout.includes(flag)) ? { models: buddyModels(stdout) } : null
-  } finally {
-    await removeToolTemp(cwd)
   }
-}
-
-// 同一版本只缓存成功的检查和候选名，不缓存命令原文。并发请求共享一次探测。
-const bundleChecks = new Map()
-async function checkBundle({ app, entry, module }) {
-  try {
-    const files = await Promise.all([app.path, entry, module].map(path => stat(path)))
-    if (!(isWin ? files[0].isFile() : files[0].isDirectory()) || !files.slice(1).every(file => file.isFile())) return null
-    const stamp = files.map(file => file.size + '-' + file.mtimeMs).join('|')
-    const last = bundleChecks.get(entry)
-    if (last?.stamp === stamp) return last.result
-    const result = probeBundle(entry).catch(() => null)
-    bundleChecks.set(entry, { stamp, result })
-    const info = await result
-    if (!info && bundleChecks.get(entry)?.result === result) bundleChecks.delete(entry)
-    return info
-  } catch {
-    return null
-  }
+  throw new ServiceError('Unsupported model capabilities')
 }
 
 export async function executable(id) {
+  return findExecutable(id, await managedPackage(id))
+}
+
+async function findExecutable(id, installed) {
   const runtime = runtimeById[id]
-  if (!runtime || runtime.transport === 'desktop-bridge') return null
+  if (!runtime) return null
   const bins = runtime.bins || []
   const suffixes = isWin ? ['.exe', '.cmd', '.bat'] : ['']
   const paths = bins.flatMap((bin) =>
@@ -236,11 +254,15 @@ export async function executable(id) {
   if (id === 'codex' && process.env.STORYBOOK_CODEX) paths.unshift(process.env.STORYBOOK_CODEX)
   paths.push(...(runtime.extraPaths || []))
   if (id === 'codex' && packagedCodex) paths.push(packagedCodex)
-  if (packages[id]?.managed) paths.push(packages[id].managed)
+  // 只有在绘本搭子中明确安装、更新过的版本才优先于已有系统工具。
+  if (installed?.active) paths.unshift(installed.managed)
+  else if (installed) paths.push(installed.managed)
   for (const path of paths) {
     try {
       const file = await stat(path, { bigint: true })
       if (!file.isFile()) continue
+      // 即使 PATH 或软链接指回桌面端的内置脚本，也不要用它做登录、检测或备课。
+      if (id === 'buddy' && /[\\/]app\.asar\.unpacked[\\/]cli[\\/]/i.test(await realpath(path))) continue
       if (!isWin) await access(path, constants.X_OK)
       // Windows 路径可能是短文件名、目录联接或不同大小写。按文件身份排除同名桌面程序。
       if (isWin && runtime.desktopApps?.length) {
@@ -249,11 +271,6 @@ export async function executable(id) {
       }
       return path
     } catch {}
-  }
-  if (runtime.modelDiscovery === 'buddy') {
-    for (const bundle of workBuddyBundles) {
-      if (await checkBundle(bundle)) return bundle.entry
-    }
   }
   if (isWin && id === 'codex') {
     packagedCodex = await findPackagedCodex()
@@ -275,23 +292,24 @@ async function desktopNames(runtime) {
 export async function catalog() {
   const local = await Promise.all(
     Object.entries(tools).map(async ([id, s]) => {
-      const [exe, apps] = await Promise.all([executable(id), desktopNames(s)])
-      const bundle = workBuddyBundleFor(exe)
+      const installed = await managedPackage(id)
+      const [exe, apps] = await Promise.all([findExecutable(id, installed), desktopNames(s)])
       const pkg = packages[id]
-      const managed = !!exe && exe === pkg?.managed
-      const install = !exe || (id === 'buddy' && bundle)
-      const bundled = bundle?.app.name || (id === 'codex' && exe &&
-        (exe === packagedCodex || s.extraPaths.includes(exe)) ? (exe.includes('ChatGPT.app/') ? 'ChatGPT' : 'Codex') : undefined)
+      const managed = !!exe && exe === installed?.managed
+      const install = !exe
+      const bundled = id === 'codex' && exe &&
+        (exe === packagedCodex || s.extraPaths.includes(exe)) ? (exe.includes('ChatGPT.app/') ? 'ChatGPT' : 'Codex') : undefined
       return {
         id, name: s.name, models: s.models,
-        installed: s.transport === 'desktop-bridge' ? !!apps.length : !!exe,
+        installed: !!exe,
         availability: exe ? 'cli' : apps.length ? 'desktop-only' : 'missing',
-        desktopNames: apps, commands: s.bins, cliName: s.cliName, bundledIn: bundle?.app.name,
+        desktopNames: apps, commands: s.bins, cliName: s.cliName,
         component: managed ? 'managed' : bundled ? 'bundle' : exe ? 'system' : undefined,
         componentApp: bundled,
         downloadSize: install ? pkg?.release?.size : undefined,
-        packageVersion: managed || install ? pkg?.release?.version : undefined,
-        loginSupported: !!(exe && pkg && !bundle && id !== 'opencode-free'),
+        packageVersion: managed ? installed.version : install ? pkg?.release?.version : undefined,
+        updateSupported: supportsUpdates(id) && !!pkg?.release && !!exe,
+        loginSupported: !!(exe && pkg && id !== 'opencode-free'),
         // 已打开的旧后台可能仍在提供新界面。只有支持独立登录目录的版本声明此能力。
         loginQrFolders: id === 'doubao' ? true : undefined,
         authHint: s.authHint, transport: s.transport, imageTransport: s.imageTransport,
@@ -309,6 +327,15 @@ export async function catalog() {
   }
 }
 
+// 只有服务商明确指出套餐不含命令行能力，才建议换助手。单个模型受限、403 和未登录分别处理。
+export function planIssue(text) {
+  const restricted = /(?:套餐|体验版|体验计划|试用版).{0,32}(?:不支持|不包含|不允许|无权|无法使用).{0,18}(?:cli|命令行|codebuddy|workbuddy code)/i.test(text) ||
+    /(?:cli|命令行|codebuddy|workbuddy code).{0,32}(?:不支持|不可用|不适用).{0,12}(?:套餐|体验版|试用版)/i.test(text) ||
+    /(?:plan|subscription).{0,32}(?:does not (?:support|include|allow)|cannot (?:use|access)).{0,16}(?:cli\b|command.line)/i.test(text) ||
+    /(?:cli|command.line) (?:access )?(?:is )?(?:unavailable|not (?:available|included|supported|allowed)) (?:on|for|in) .{0,30}(?:plan|subscription)/i.test(text)
+  if (restricted) return { status: 'plan_restricted', message: '当前套餐不支持自动备课，请换一个助手。' }
+}
+
 // 列举模型和试备课共用同一判断。只返回固定文案，不把账号信息传到页面。
 export function doubaoIssue(text) {
   // 组件会在正常结束的回复中夹带订阅链接和账号信息。只提取它明确给出的恢复时间。
@@ -318,6 +345,8 @@ export function doubaoIssue(text) {
     const when = time ? '，预计 ' + time[1] + ' 月 ' + time[2] + ' 日 ' + time[3] + ':' + time[4] + ' 恢复' : ''
     return { status: 'quota_exhausted', message: '豆包工作' + scope + '已用完' + when + '。请等额度恢复后再试，或选择其他助手。' }
   }
+  const plan = planIssue(text)
+  if (plan) return plan
   if (/服务配置不一致/.test(text))
     return { status: 'component_conflict', message: '豆包组件与正在运行的服务配置不一致。请等其他任务完成后重新查找。' }
   if (/auth_unavailable|无法访问.{0,22}安全存储/i.test(text))
@@ -337,7 +366,7 @@ export async function listDoubaoModels(read, checkImages) {
       imageTransport = await checkImages()
       if (!imageTransport) return {
         status: 'no_image', loggedIn: null, models: [],
-        message: '当前豆包组件无法直接接收书页。可以用客户端讲本页，或换一个助手自动准备整本。',
+        message: '当前豆包组件无法直接接收书页。请检查组件更新，或换一个助手。',
       }
     } catch (e) {
       const problem = doubaoIssue(e.message) || {
@@ -363,7 +392,7 @@ export async function listDoubaoModels(read, checkImages) {
     if (/已登录|logged in|(?:logged_?in|authenticated)"?\s*[:=]\s*true/i.test(state)) loggedIn = true
   } catch (e) {
     const failure = issue(e.message)
-    if (['login_required', 'network_error', 'storage_error', 'component_conflict', 'quota_exhausted', 'timeout'].includes(failure.status)) return failure
+    if (['login_required', 'network_error', 'storage_error', 'component_conflict', 'quota_exhausted', 'plan_restricted', 'timeout'].includes(failure.status)) return failure
     // 兼容只有 model list 的旧版组件。
   }
   let raw, result
@@ -393,6 +422,62 @@ export async function listDoubaoModels(read, checkImages) {
     message: !models.size ? '豆包工作没有返回可用模型。' : imageTransport === 'attachments' ?
       '豆包会在独立临时目录中读取本次图片，结束后清理。请先用样书试备课。' :
       '已读取豆包工作账号可选的模型，识图能力以试备课为准。' }
+}
+
+// Qoder 未登录时 status 也会以 0 退出。只取布尔值，不转发账号、登录地址或状态原文。
+export const qoderStatusArgs = Object.freeze(['status', '--output', 'json'])
+const qoderLoginRequired = id => ({
+  status: 'login_required', loggedIn: false, message: qoderChannels[id].name + ' 尚未登录。请在助手列表点击「登录」。',
+})
+export function qoderLoggedIn(raw) {
+  try {
+    const state = JSON.parse(raw)
+    if (!state?.error && !state?.is_error && state?.success !== false && typeof state?.logged_in === 'boolean') return state.logged_in
+  } catch {}
+  return null
+}
+
+export function qoderIssue(text, id = 'qoder') {
+  const name = qoderChannels[id].name
+  const plan = planIssue(text)
+  if (plan) return plan
+  if (/no models available for your account/i.test(text))
+    return { status: 'no_models', message: name + ' 当前未列出固定型号。请重新查找或换一个助手。' }
+  if (/not (?:logged|signed) in|unauthorized|login[ _-]required|token.{0,16}expired|请先登录|未登录|登录已过期|\b401\b/i.test(text))
+    return qoderLoginRequired(id)
+  if (/unknown (?:option|flag|command)|unrecognized option|unexpected argument/i.test(text))
+    return { status: 'unsupported', message: '当前 ' + name + ' 组件不支持这项检查，请更新组件后重试。' }
+  if (/timeout|timed out|etimedout|超时/i.test(text))
+    return { status: 'timeout', message: '等待 ' + name + ' 响应超时，请稍后重新查找。' }
+  if (/network|fetch failed|econn|enotfound|connection refused|网络|连接失败/i.test(text))
+    return { status: 'network_error', message: '无法连接 ' + name + '，请检查网络后重新查找。' }
+}
+
+export async function listQoderModels(read, id = 'qoder') {
+  const name = qoderChannels[id].name
+  let loggedIn = null
+  const fail = text => ({ models: [], loggedIn, ...(qoderIssue(text, id) ||
+    { status: 'error', message: '暂时无法检查 ' + name + '，请稍后重新查找。' }) })
+  try {
+    const state = await read(...qoderStatusArgs)
+    loggedIn = qoderLoggedIn(state)
+    if (loggedIn === false) return { models: [], ...qoderLoginRequired(id) }
+    if (loggedIn === null) return fail(state)
+    const raw = await read('--list-models')
+    let result
+    try { result = JSON.parse(raw) } catch {}
+    if (result?.error || result?.success === false || result?.is_error) return fail(raw)
+    const list = result?.result?.models ?? result?.models ?? result?.result ?? result
+    // 兼容纯文本列表。仅从明确的型号行取首列，避免把账号、标题或诊断文本当成模型。
+    const ids = Array.isArray(list) ? list.map(x => x?.model_id || x?.modelId || x?.id || x?.name || x) :
+      result ? [] : raw.split(/\r?\n/).map(line => line.trim().replace(/^[-*•]\s+/, '').split(/\s+/)[0])
+        .filter(id => /^(?:qoder-|qwen|kimi|glm-|claude-|gemini-|gpt-|minimax|deepseek|(?:lite|efficient|balanced|performance|ultimate)$)/i.test(id))
+    const models = [...new Set(ids.filter(id => typeof id === 'string' && modelPattern.test(id) && !automaticModel(id)))].slice(0, 150)
+    const issue = !models.length && qoderIssue(raw, id)
+    if (issue) return { loggedIn, models: [], ...issue }
+    return { loggedIn, models, status: models.length ? 'ready' : 'unknown',
+      message: models.length ? '已读取 ' + name + ' 可选模型，识图能力以试讲为准。' : name + ' 未返回可用模型，请重新查找。' }
+  } catch (e) { return fail(e.cause?.killed ? 'timeout' : e.message) }
 }
 
 // 不信任页面、上次试讲或书库里保存的价格。每批发送前重新核实，查不到即停。
@@ -439,26 +524,18 @@ async function freeCandidates(exe) {
 
 export async function candidates(id, checkDoubaoImages) {
   const runtime = runtimeById[id]
-  if (runtime?.transport === 'desktop-bridge') {
-    return {
-      models: [],
-      detected: false,
-      loggedIn: null,
-      status: 'bridge_unavailable',
-      message:
-        '绘本搭子无法直接使用 WorkBuddy 桌面端登录。请选择 CodeBuddy CLI 或 API Key。',
-    }
-  }
+  if (!runtime) throw new ServiceError('请选择有效的备课助手。', 'tool')
   const exe = await executable(id)
   if (id === 'opencode-free') return freeCandidates(exe)
   if (!exe) throw new ServiceError('未找到可调用的 ' + runtime.name + '，请安装命令行工具并重新检测。', 'tool')
-  const bundle = workBuddyBundleFor(exe)
   const cwd = await mkdtemp(join(tmpdir(), 'reading-models-'))
   const outputOf = (e) => [e?.stdout, e?.stderr, e?.message].filter(Boolean).join('\n').trim()
   const classify = (e) => {
     const text = outputOf(e)
     if (e.cause?.killed || e.name === 'TimeoutError')
       return { status: 'timeout', message: '等待 ' + tools[id].name + ' 响应超时，请稍后重新查找。' }
+    if (id === 'agy' && /your current account is not eligible|not (?:currently |yet )?available in your (?:country|region|location)/i.test(text))
+      return { status: 'account_restricted', message: 'Antigravity 暂不支持当前账号或所在地区，请换一个助手。' }
     if (
       /authentication required|please use \/login|not (?:logged|signed|authenticated)|login[ _-]required|doubao login|sign in|oauth|unauthorized|401|登录|credential/i.test(
         text,
@@ -467,9 +544,7 @@ export async function candidates(id, checkDoubaoImages) {
       if (runtime.modelDiscovery === 'buddy') {
         return {
           status: 'login_required',
-          message:
-            bundle ? 'WorkBuddy 内置组件尚未授权。可改用独立的 CodeBuddy CLI，需另行登录。' :
-              'CodeBuddy CLI 尚未登录。请返回助手列表微信授权，或在终端运行 codebuddy /login。',
+          message: '请在助手列表点击「微信登录」，授权 WorkBuddy 备课组件。',
         }
       }
       return { status: 'login_required', message: (runtime.authCommand ?
@@ -478,7 +553,7 @@ export async function candidates(id, checkDoubaoImages) {
     if (/fetch failed|econnreset|etimedout|connection refused|network/i.test(text)) {
       return { status: 'network_error', message: tools[id].name + ' 连接模型失败，请检查网络或代理。' }
     }
-    if (/unknown option|unexpected argument|unknown flag|unknown command/i.test(text)) {
+    if (/unknown option|unexpected argument|unknown flag|unknown command|unsupported model capabilities/i.test(text)) {
       return { status: 'unsupported', message: tools[id].name + ' 当前版本不支持读取模型列表，请更新工具后重试。' }
     }
     return { status: 'error', message: tools[id].name + ' 没有读取到可用模型，请检查工具状态后重试。' }
@@ -486,13 +561,23 @@ export async function candidates(id, checkDoubaoImages) {
 
   async function read(...args) {
     try {
-      const r = await execute(...cliCommand(exe, args, {
+      const task = execute(...cliCommand(exe, args, {
         cwd,
-        // 豆包首次查询还要启动本地服务，Windows 实测会超过 15 秒。
+        // Windows 多个组件同时冷启动时，读取模型和登录状态也可能超过 10 秒。
         timeout: id === 'doubao' && args[0] === 'model' ? 45000 :
-          id === 'agy' && args[0] === 'models' ? 25000 : 10000,
+          (isWin && (['agy', 'buddy', 'doubao'].includes(id) || isQoder(id))) ||
+          (id === 'agy' && args[0] === 'models') || (isQoder(id) && args[0] === '--list-models') ? 25000 : 10000,
         maxBuffer: 8 * 1024 * 1024,
       }))
+      if (id === 'buddy') {
+        // 仅查询型号和能力。没有 user 消息，不发提示词、书页或测试图。
+        task.child.stdin?.on('error', () => {})
+        task.child.stdin?.end(JSON.stringify(buddyListRequest) + '\n')
+      }
+      const r = await task
+      // Qoder 1.2.7 无型号时以 0 退出，诊断仅写到 stderr。只交给错误分类，绝不把诊断当作型号列表。
+      if (isQoder(id) && args[0] === '--list-models' && !r.stdout.trim() && qoderIssue(r.stderr, id))
+        throw new ServiceError(r.stderr)
       return r.stdout
     } catch (e) {
       const err = new ServiceError(id === 'doubao' && e.killed ? 'timeout' : outputOf(e) || '命令执行失败')
@@ -542,7 +627,15 @@ export async function candidates(id, checkDoubaoImages) {
         .map((m) => m.modelId || m.id || m)
         .filter((s) => /^gemini-(?:[2-9]|pro|flash)/.test(s) && !/(audio|embedding|tts|live|image-gen|customtools)/.test(s))
     } else if (runtime.modelDiscovery === 'buddy') {
-      models = bundle ? (await checkBundle(bundle))?.models || [] : buddyModels(await read('--help'))
+      const info = buddyListResponse(await read('--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
+        '--verbose', '--tools', '', '--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence'))
+      const available = info.models.length > 0
+      return {
+        ...info, detected: true, loggedIn: null, status: available ? 'suggested' : 'no_vision_models',
+        message: available ? '只列出能直接读图的多模态模型。账号权限和备课效果以试备课为准。' :
+          'WorkBuddy 暂无可确认能直接读图的模型。请检查组件更新或换一个助手。',
+        transport: runtime.transport, imageTransport: runtime.imageTransport,
+      }
     } else if (runtime.modelDiscovery === 'agy' && loggedIn !== false) {
       models = (await read('models'))
         .split('\n')
@@ -553,19 +646,8 @@ export async function candidates(id, checkDoubaoImages) {
       const info = await listDoubaoModels(read, checkDoubaoImages && (() => checkDoubaoImages(exe, cwd)))
       return { ...info, detected: !!info.models.length, transport: runtime.transport, imageTransport: info.imageTransport || runtime.imageTransport }
     } else if (runtime.modelDiscovery === 'qoder') {
-      const raw = await read('--list-models')
-      try {
-        const r = JSON.parse(raw)
-        if (r.error || r.success === false) diagnostic = classify({ message: raw })
-        models = (r.result?.models || r.models || r.result || r).map(
-          (x) => x.model_id || x.modelId || x.id || x.name || x,
-        )
-      } catch {
-        models = raw
-          .split('\n')
-          .map((l) => l.trim().split(/\s+/)[0])
-          .filter((x) => /^(?:qoder-|qwen|kimi|glm|claude|gemini|gpt-|minimax|deepseek)/i.test(x))
-      }
+      const info = await listQoderModels(read, id)
+      return { ...info, detected: !!info.models.length, transport: runtime.transport, imageTransport: runtime.imageTransport }
     } else if (runtime.modelDiscovery === 'opencode') {
       models = openCodeIds(await read('models'))
     } else if (runtime.modelDiscovery === 'ollama') {
@@ -596,14 +678,11 @@ export async function candidates(id, checkDoubaoImages) {
     ),
   ]
   const detected = !!models.length
-  // --help 里的型号只用于首次选择，不能据此判断账号权限或删掉用户验证过的型号。
-  const suggested = runtime.modelDiscovery === 'buddy' || runtime.modelDiscovery === 'claude'
+  const suggested = runtime.modelDiscovery === 'claude'
   const status = diagnostic?.status || (suggested && detected ? 'suggested' : detected ? 'ready' : 'unknown')
   const fallbackHasModels = tools[id].models.length > 0
   const message =
     diagnostic?.message ||
-    (bundle && '使用 ' + bundle.app.name + ' 内置的 CodeBuddy CLI。下列型号来自组件说明，权限需通过试备课确认。') ||
-    (runtime.modelDiscovery === 'buddy' && '下列型号来自独立 CodeBuddy CLI 的说明，非账号授权列表。请在助手列表微信登录后试备课。') ||
     (runtime.modelDiscovery === 'claude' && detected
       ? '已检测到 Claude Code CLI，以下为常用视觉候选模型。' + (tools[id].authHint ? ' ' + tools[id].authHint : '')
       : detected

@@ -1,0 +1,74 @@
+name: macOS packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: x64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - run: npm test
+      - run: npm run desktop:build
+      - name: 解压并验证桌面版服务
+        env:
+          ARCH: ${{ matrix.arch }}
+          STUDIO_CONFIG_DIR: ${{ runner.temp }}/绘本搭子 配置
+          STUDIO_DESKTOP: 'yes'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          dir="$RUNNER_TEMP/绘本搭子 启动测试"
+          ditto -x -k dist/绘本搭子-macOS.zip "$dir"
+          app="$dir/绘本搭子.app"
+          codesign --verify --deep --strict "$app"
+          cd "$app/Contents"
+          test "$(MacOS/node -p process.arch)" = "$ARCH"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - Info.plist)" = "$version"
+          test "$(MacOS/node -p "require('./Resources/package.json').version")" = "$version"
+          cd Resources
+          python3 - <<'PY'
+          import json, subprocess, urllib.request
+          with open('package.json', encoding='utf8') as file:
+              version = json.load(file)['version']
+          with subprocess.Popen(['../MacOS/node', 'server.mjs'], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True) as proc:
+              try:
+                  url = proc.stdout.readline().strip()
+                  assert url.startswith('http://127.0.0.1:')
+                  with urllib.request.urlopen(url + 'api/status', timeout=10) as response:
+                      status = json.load(response)
+                  assert status['app'] == 'storybook-studio' and status['isLocal']
+                  assert status['updates']['channel'] == 'desktop' and status['updates']['current'] == version
+                  for name in ['images/bear3.jpg', 'images/echo4.jpg', 'episodes.js', 'updates.js', 'assistant-list.js']:
+                      with urllib.request.urlopen(url + name, timeout=10) as response:
+                          assert response.status == 200
+              finally:
+                  proc.stdin.close()
+                  assert proc.wait(timeout=15) == 0
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macOS-${{ matrix.arch }}
+          path: dist/绘本搭子-macOS.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

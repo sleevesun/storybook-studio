@@ -1,6 +1,7 @@
 assistant-packages.mjs
 assistant-releases.mjs
 assistant-setup.mjs
+assistant-updates.mjs
 catalog.mjs
 desktop/install-update.mjs
 doubao-images.mjs
@@ -11,6 +12,7 @@ model-errors.mjs
 opencode-free.mjs
 package.json
 providers.mjs
+public/assistant-list.js
 public/ai.js
 public/app.js
 public/coach.css

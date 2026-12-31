@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { createUpdater, UpdateError } from './updates.mjs'
+import { createUpdater, isStableVersion, UpdateError } from './updates.mjs'
 import { readFile, realpath } from 'node:fs/promises'
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -8,10 +8,9 @@ import { networkInterfaces, platform } from 'node:os'
 import { spawn } from 'node:child_process'
 import { clientPage, prepare } from './lessons.mjs'
 import { configuration, modelRequest } from './providers.mjs'
-import { tools, apis, catalog, candidates, ServiceError, executable, requireFreeModel } from './catalog.mjs'
+import { tools, apis, catalog, candidates, ServiceError, requireFreeModel } from './catalog.mjs'
 import { checkDoubaoImages } from './local-cli.mjs'
 import { freeDataNotice } from './opencode-free.mjs'
-import { workBuddyBundleFor } from './runtimes.mjs'
 import { checkTool as inspectTool, checkAccount as inspectAccount, runtimeStamp as identifyRuntime,
   runReadiness, completeEnglishLesson, matchesLesson } from './readiness.mjs'
 import { verifyVision } from './vision.mjs'
@@ -205,7 +204,8 @@ export function studio({
   checkTool = inspectTool,
   checkAccount = inspectAccount,
   runtimeStamp = identifyRuntime,
-  findExecutable = executable,
+  discoverModels = candidates,
+  setup = setupAssistant,
   synthesize = synthesizeSpeech,
   voiceRuntime,
   initial = { provider: 'codex', model: tools.codex.models[0] },
@@ -247,6 +247,12 @@ export function studio({
     speech.hydrate(cfg.tts)
     const choice = cfg.choice || process.env.STUDIO_LEGACY_CHOICE || process.env.STUDIO_CHOICE || ''
     const [provider, model, extra] = choice.split('|')
+    // 旧版的桌面端记录只保留品牌和型号。用户重新确认前不写回选择，也不沿用原来的试讲授权。
+    if (extra == null && ['workbuddy', 'workbuddy-desktop'].includes(provider) &&
+        model && /^[a-zA-Z0-9._:@/+-]+$/.test(model)) {
+      config = { provider: 'buddy', model, verified: false, verification: 'expired' }
+      return
+    }
     if (extra == null && (Object.hasOwn(tools, provider) || Object.hasOwn(apis, provider)) &&
         model && /^[a-zA-Z0-9._:@/+-]+$/.test(model)) {
       config = { provider, model }
@@ -256,7 +262,7 @@ export function studio({
     const known = verifiedSet.has(modelSignature(config)) || !!(await lastCheck(config))
     config.verified = known
     config.verification = known ? 'verified'
-      : cfg.verificationVersion === 2 && ['skipped', 'failed'].includes(cfg.verification) ? cfg.verification : 'untested'
+      : cfg.verificationVersion === 2 && ['skipped', 'failed', 'expired'].includes(cfg.verification) ? cfg.verification : 'untested'
   }
 
   const recordedCheck = c => lessonChecks.find(r => r.provider === c.provider && r.model === c.model)
@@ -274,8 +280,6 @@ export function studio({
     const status = describe(current, true, dir)
     status.updates = updater.describe()
     if (current.provider === 'opencode-free') status.dataNotice = freeDataNotice(current.model)
-    if (tools[current.provider]?.modelDiscovery === 'buddy')
-      status.bundledIn = workBuddyBundleFor(await findExecutable(current.provider))?.app.name
     const check = status.visionReady && await lastCheck(current)
     // 已经有版本记录的助手更新或消失后，不能退回到旧版的仅识图名单。
     if (!check && recordedCheck(current)) {
@@ -299,7 +303,10 @@ export function studio({
 
   async function findModels(id) {
     if (!pendingModels.has(id)) {
-      pendingModels.set(id, candidates(id, checkDoubaoImages).finally(() => pendingModels.delete(id)))
+      const pending = discoverModels(id, checkDoubaoImages).finally(() => {
+        if (pendingModels.get(id) === pending) pendingModels.delete(id)
+      })
+      pendingModels.set(id, pending)
     }
     const result = await pendingModels.get(id)
     if (id !== 'opencode-free' || !freeLimits.size) return result
@@ -309,6 +316,17 @@ export function studio({
       if (issue) limits[model] = { retryAt: issue.retryAt, message: issue.message }
     }
     return { ...result, limits }
+  }
+
+  // 账号和远端模型路由可以在组件版本不变时改变。恢复旧记录、跳过试讲、
+  // 打开的工作台直接备课，都要在发送任何图片之前重新核对当前能力。
+  async function requireBuddyImages(candidate, signal) {
+    if (candidate.provider !== 'buddy') return
+    const info = await findModels('buddy')
+    signal.throwIfAborted()
+    if (info.detected && info.models.includes(candidate.model)) return
+    if (info.status === 'login_required') throw new ServiceError(info.message, 'account')
+    throw new ServiceError('WorkBuddy 暂未确认这个模型能直接读图，未发送图片。请重新查找并选择支持多模态的模型。', 'tool')
   }
 
   async function checkedCatalog() {
@@ -325,6 +343,24 @@ export function studio({
 
   function recordsWithout(c) {
     return lessonChecks.filter(r => r.provider !== c.provider || r.model !== c.model)
+  }
+
+  // 登录或切换组件后只清除该助手的试讲状态，保留用户选择及其他助手的验证记录。
+  async function expireAssistantChecks(id) {
+    const checks = lessonChecks.filter(r => r.provider !== id)
+    const models = [...verifiedSet].filter(sig => sig.startsWith(id + '|'))
+    const active = config.provider === id
+    if (!active && checks.length === lessonChecks.length && !models.length) return
+    for (const sig of models) verifiedSet.delete(sig)
+    lessonChecks = checks
+    if (active) {
+      pendingLesson = null
+      config = { ...config, verified: false, verification: 'expired' }
+    }
+    if (persistConfig) await shelf.writeConfig({
+      verifiedModels: [...verifiedSet], lessonChecks,
+      ...(active ? { verification: 'expired', verificationVersion: 2 } : {}),
+    })
   }
 
   async function rememberChoice(c, verification, check = null) {
@@ -667,7 +703,7 @@ export function studio({
         const file = path === '/' ? '/index.html' : path
         if (
           !sampleFiles.has(file) &&
-          !/^\/(?:index\.html|(?:data|app|ai|storage|coach|practice|samples|episodes|updates|speech|illustrations|workbench)\.js|(?:style|coach|speech|workbench)\.css|(?:state|guide|intonation)\.mjs|vendor\/(?:pdf(?:\.worker)?\.mjs|bree-serif-latin-400-normal\.woff2)|images\/storybook\.svg)$/.test(
+          !/^\/(?:index\.html|(?:data|app|assistant-list|ai|storage|coach|practice|samples|episodes|updates|speech|illustrations|workbench)\.js|(?:style|coach|speech|workbench)\.css|(?:state|guide|intonation)\.mjs|vendor\/(?:pdf(?:\.worker)?\.mjs|bree-serif-latin-400-normal\.woff2)|images\/storybook\.svg)$/.test(
             file,
           )
         ) {
@@ -843,11 +879,17 @@ export function studio({
       try {
         if (path === '/api/assistant/setup') {
           const data = await jsonBody(req, 512)
-          if (!canSetup(data?.provider, data?.action) || data.confirm !== true || Object.keys(data).length !== 3)
+          const update = data?.action === 'update'
+          if (!canSetup(data?.provider, data?.action) || data.confirm !== true ||
+              Object.keys(data).length !== (update ? 4 : 3) || (update && !isStableVersion(data.version)))
             throw new ServiceError('请选择并确认要执行的操作。')
           res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
-          await setupAssistant(data.provider, data.action, ctrl.signal, emit)
-          emit({ result: { done: true } })
+          const result = await setup(data.provider, data.action, ctrl.signal, emit, data.version)
+          if (data.action === 'login' || result?.changed) {
+            pendingModels.delete(data.provider)
+            await expireAssistantChecks(data.provider)
+          }
+          emit({ result: { done: true, ...result } })
           return res.end()
         }
         if (path === '/api/provider') {
@@ -857,8 +899,6 @@ export function studio({
           let candidate
           try {
             candidate = configuration(data, config)
-            if (candidate.provider === 'workbuddy-desktop')
-              throw new ServiceError('绘本搭子无法直接使用 WorkBuddy 桌面端登录，请选择 CodeBuddy CLI 或 API Key。', 'tool')
             if (data.skipVerify && !data.test && tools[candidate.provider] && !(await runtimeStamp(candidate))) {
               throw new ServiceError('未找到可调用的 ' + tools[candidate.provider].name + '，请重新检测工具。', 'tool')
             }
@@ -869,6 +909,7 @@ export function studio({
           checkFreeLimit(candidate)
           const check = await lastCheck(candidate)
           if (data.useChecked && !check) throw new ServiceError(expiredCheck, 'tool')
+          await requireBuddyImages(candidate, ctrl.signal)
           if (data.test || (!data.skipVerify && !check)) {
             await runVerification(candidate, ctrl.signal, progress => { if (stream) emit({ check: progress }) })
           } else {
@@ -899,8 +940,9 @@ export function studio({
         const record = recordedCheck(config)
         if (config.provider === 'opencode-free' && (!record || !config.verified))
           return send(409, { error: '免费试用需要先通过试备课，请重新选择模型。', stage: 'tool' })
-        if (record && record.stamp !== await runtimeStamp(config))
+        if (config.verification === 'expired' || (record && record.stamp !== await runtimeStamp(config)))
           return send(409, { error: expiredCheck, stage: 'tool' })
+        await requireBuddyImages(config, ctrl.signal)
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...headers })
         if (!config.verified && config.verification !== 'skipped') {
           emit({ progress: '正在用两张测试图检查助手的识图能力…' })

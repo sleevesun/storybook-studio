@@ -56,7 +56,7 @@ export function card(value) {
 export async function verifyVision(call, signal, candidate = {}) {
   const numbers = [testNumber(), testNumber()]
   while (numbers[1] === numbers[0]) numbers[1] = testNumber()
-  const hy4 = ['buddy', 'workbuddy'].includes(candidate.provider) && /^hy4/i.test(candidate.model)
+  const hy4 = candidate.provider === 'buddy' && /^hy4/i.test(candidate.model)
   const watch = new AbortController()
   const combined = AbortSignal.any([signal, watch.signal])
   const stop = message => watch.abort(new ServiceError(message, 'vision'))
@@ -66,7 +66,7 @@ export async function verifyVision(call, signal, candidate = {}) {
     clearTimeout(idle)
     idle = setTimeout(() => stop('识图请求连续 90 秒没有新输出，请检查网络和模型服务后重试。'), 90_000)
   }
-  // HY4 使用和正式备课相同的简短推理与增量通道。只有实际内容可以续期。
+  // HY4 使用和正式备课相同的增量通道。只有实际内容可以续期。
   const limit = hy4 ? setTimeout(() => stop('识图超时，已达到 4 分钟上限，请稍后重试。'), 240_000) : null
   reset()
   let result

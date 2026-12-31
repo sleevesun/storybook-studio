@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { prepare, lessonFingerprint } from '../lessons.mjs'
 import { studio } from '../server.mjs'
 import { apiModel, configuration, openAIModel } from '../providers.mjs'
-import { candidates, tools } from '../catalog.mjs'
+import { tools } from '../catalog.mjs'
 import { createShelf, formatBookMarkdown } from '../shelf.mjs'
 import { validateTTSConfig } from '../tts.mjs'
 import { qrMatrix, qrSvg } from '../qr.mjs'
@@ -45,13 +45,11 @@ const outline = {
   beats: [{ number: 1, title: '找', tip: '先找熊。' }],
   words: ['A toy.'],
 }
-test('本机 Agent 适配器注册表区分 CodeBuddy CLI 和 WorkBuddy 桌面端', async () => {
+test('WorkBuddy 的备课入口只保留独立的 CodeBuddy CLI', () => {
   assert.equal(tools.buddy.name, 'CodeBuddy CLI')
   assert.equal(tools.buddy.transport, 'claude-stream-json')
-  assert.equal(tools['workbuddy-desktop'].transport, 'desktop-bridge')
-  const desktop = await candidates('workbuddy-desktop')
-  assert.equal(desktop.status, 'bridge_unavailable')
-  assert.match(desktop.message, /无法直接使用 WorkBuddy 桌面端登录/)
+  assert.deepEqual(Object.keys(tools).filter(id => id.includes('buddy')), ['buddy'])
+  assert.ok(!Object.values(tools).some(tool => tool.transport === 'desktop-bridge'))
 })
 test('上传入口同时接受图片和 PDF，并提供 PDF.js 资源', async (t) => {
   const server = studio({ initial: { provider: 'codex', model: 'codex-test' }, verify: async () => {} })

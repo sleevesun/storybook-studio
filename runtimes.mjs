@@ -1,8 +1,9 @@
 // 本机 Agent 适配器注册表（跨 macOS / Windows / Linux）。
 // 每个运行时只声明发现方式和传输协议，调用循环由 local-cli.mjs 统一处理。
-import { isAbsolute, join, posix, win32 } from 'node:path'
+import { isAbsolute, join, posix } from 'node:path'
 import { homedir, platform } from 'node:os'
 import { packages } from './assistant-packages.mjs'
+import { qoderChannels } from './assistant-releases.mjs'
 
 const isWin = platform() === 'win32'
 const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
@@ -24,18 +25,6 @@ const workBuddyApps = isWin ? [
   ...winApps('WorkBuddy', 'WorkBuddy', 'WorkBuddy.exe'),
   ...winApps('WorkBuddy AI', 'WorkBuddyAI', 'WorkBuddyAI.exe'),
 ] : [...mac('WorkBuddy', 'WorkBuddy'), ...mac('WorkBuddy AI', 'WorkBuddy AI', 'WorkBuddyAI')]
-export function buddyBundle(app, os) {
-  const path = os === 'win32' ? win32 : posix
-  const resources = os === 'win32' ? path.join(path.dirname(app.path), 'resources')
-    : path.join(app.path, 'Contents', 'Resources')
-  const root = path.join(resources, 'app.asar.unpacked', 'cli')
-  return {
-    app, entry: path.join(root, 'bin', 'codebuddy'), module: path.join(root, 'dist', 'codebuddy-lite-wb.mjs'),
-  }
-}
-export const workBuddyBundles = workBuddyApps.map(app => buddyBundle(app, platform()))
-export const workBuddyBundleFor = exe => workBuddyBundles.find(bundle => bundle.entry === exe)
-
 const define = (id, name, bins, models, options = {}) => ({
   id,
   name,
@@ -76,31 +65,13 @@ export const runtimeDefinitions = [
     authHint: '使用 Gemini CLI 的登录态。首次使用请在终端完成 Gemini 登录。',
     authCommand: 'gemini',
   }),
-  // 明确选择 WorkBuddy 时只使用通过检查的内置入口。旧 buddy 配置继续沿用原查找顺序。
-  define('workbuddy', 'WorkBuddy', [], [], {
+  // WorkBuddy 只使用独立 CodeBuddy CLI。保留桌面程序路径，防止误把 GUI 当作命令行工具。
+  define('buddy', 'CodeBuddy CLI', ['codebuddy', 'cbc'], [], {
     transport: 'claude-stream-json',
     modelDiscovery: 'buddy',
     imageTransport: 'inline',
+    authHint: '请在助手列表用微信授权备课组件，或使用已有授权试讲。',
     desktopApps: workBuddyApps,
-    authHint: '使用 WorkBuddy 随附的 CodeBuddy 组件，账号授权以试备课结果为准。',
-  }),
-  define('buddy', 'CodeBuddy CLI', ['codebuddy', 'cbc'], ['glm-5.4', 'kimi-k3.1-pro', 'minimax-m4'], {
-    transport: 'claude-stream-json',
-    modelDiscovery: 'buddy',
-    imageTransport: 'inline',
-    authHint: 'CodeBuddy CLI 使用独立登录态。请在终端运行 codebuddy /login。',
-    authCommand: 'codebuddy /login',
-    desktopApps: workBuddyApps,
-    extraPaths: isWin
-      ? workBuddyBundles.flatMap(({ entry }) => [entry + '.cmd', entry + '.exe'])
-      : [],
-  }),
-  define('workbuddy-desktop', 'WorkBuddy 桌面端', [], [], {
-    transport: 'desktop-bridge',
-    modelDiscovery: 'desktop',
-    imageTransport: 'none',
-    desktopApps: workBuddyApps,
-    authHint: '绘本搭子无法直接使用桌面端登录。请单独登录 CodeBuddy CLI。',
   }),
   define('doubao', '豆包工作 · Doubao CLI', ['doubao'], [], {
     cliName: 'Doubao CLI',
@@ -118,12 +89,16 @@ export const runtimeDefinitions = [
     modelDiscovery: 'qwen',
     desktopApps: isWin ? winApps('通义千问', 'Qwen', 'Qwen.exe') : mac('通义千问', 'Qwen', '千问', '通义千问'),
   }),
-  define('qoder', 'Qoder CLI', ['qodercli', 'qoder'], [], {
+  ...Object.entries(qoderChannels).map(([id, { name, binary }]) => define(id, name, [binary, id === 'qoder-cn' ? 'qodercn' : 'qoder'], [], {
     transport: 'qoder-print',
     modelDiscovery: 'qoder',
     imageTransport: 'file',
-    desktopApps: isWin ? winApps('Qoder', 'Qoder', 'Qoder.exe') : mac('Qoder', 'Qoder'),
-  }),
+    authCommand: binary + ' login',
+    authHint: '请在助手列表登录 ' + name + '，完成浏览器授权后回来试讲。',
+    desktopApps: id === 'qoder-cn'
+      ? (isWin ? winApps('Qoder CN', 'Qoder CN', 'Qoder CN.exe') : mac('Qoder CN', 'Qoder CN'))
+      : (isWin ? winApps('Qoder', 'Qoder', 'Qoder.exe') : mac('Qoder', 'Qoder')),
+  })),
   define('kimi', 'Kimi Code', ['kimi'], ['kimi-k2.5'], {
     desktopApps: isWin ? winApps('Kimi', 'Kimi', 'Kimi.exe') : mac('Kimi', 'Kimi'),
   }),

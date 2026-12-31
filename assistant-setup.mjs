@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
-import { executable, removeToolTemp, safeEnv, ServiceError } from './catalog.mjs'
+import { cliCommand, executable, qoderLoggedIn, qoderStatusArgs, removeToolTemp, safeEnv, ServiceError } from './catalog.mjs'
 import { launch } from './local-cli.mjs'
-import { packages, installPackage } from './assistant-packages.mjs'
-import { workBuddyBundleFor } from './runtimes.mjs'
+import { cliVersion, managedPackage, packages, installPackage } from './assistant-packages.mjs'
+import { latestAssistantRelease, supportsUpdates } from './assistant-updates.mjs'
+import { isQoder, qoderChannels } from './assistant-releases.mjs'
+import { isUpgrade } from './updates.mjs'
 
 // Windows 版豆包会在 TEMP 下另建一层目录。只检查本次登录目录及其直接子目录，
 // 不跟随链接、目录联接或工具打印的路径。PNG 可能尚在写入，等下一轮再读取。
@@ -114,35 +116,92 @@ export async function loginBuddy(exe, signal) {
 export async function loginInBrowser(id, exe, signal) {
   const dir = await mkdtemp(join(tmpdir(), 'studio-sign-in-'))
   try {
-    for (const args of [['login'], ['login', id === 'agy' ? '--status' : 'status']]) {
+    const status = isQoder(id) ? qoderStatusArgs : ['login', id === 'agy' ? '--status' : 'status']
+    for (const args of [['login'], status]) {
+      const checkJson = isQoder(id) && args === status
       const proc = launch(exe, args, dir, safeEnv, signal, id)
       proc.child.stdin.end()
-      proc.child.stdout.resume()
-      if (await proc.end !== 0) throw Error('login')
+      let raw = ''
+      if (checkJson) proc.child.stdout.setEncoding('utf8').on('data', chunk => {
+        if (raw.length < 512 * 1024) raw += chunk
+      })
+      else proc.child.stdout.resume()
+      const code = await proc.end
+      signal.throwIfAborted()
+      if (code !== 0 || (checkJson && !qoderLoggedIn(raw))) throw Error('login')
     }
   } finally {
     await removeToolTemp(dir)
   }
 }
 
-const names = { codex: 'Codex', agy: 'Antigravity', buddy: 'CodeBuddy', doubao: '豆包工作', 'opencode-free': '免费试用组件' }
+const names = { codex: 'Codex', agy: 'Antigravity', buddy: 'WorkBuddy', doubao: '豆包工作',
+  ...Object.fromEntries(Object.entries(qoderChannels).map(([id, site]) => [id, site.name])), 'opencode-free': '免费试用组件' }
 export const canSetup = (provider, action) => typeof provider === 'string' && Object.hasOwn(names, provider) &&
-  (action === 'install' || (action === 'login' && provider !== 'opencode-free'))
+  (action === 'install' || (action === 'login' && provider !== 'opencode-free') ||
+    (supportsUpdates(provider) && ['check-update', 'update'].includes(action)))
 
-export async function setupAssistant(provider, action, cancel, report) {
+// 页面只回传看到的正式版本号。下载地址、摘要和已检查的本机文件均留在本机服务内。
+const offers = new Map()
+async function previewUpdate(id, exe, signal) {
+  offers.delete(id)
+  const name = names[id]
+  if (!exe || !packages[id]?.release) throw new ServiceError('请重新查找 ' + name + ' 备课组件。')
+  try {
+    const [release, managed, version] = await Promise.all([
+      latestAssistantRelease(id, process.platform + '-' + process.arch, signal),
+      managedPackage(id),
+      cliVersion(exe, signal, cliCommand).catch(() => null),
+    ])
+    signal.throwIfAborted()
+    const installed = managed?.managed === exe
+    const currentVersion = version || (installed ? managed.version : null)
+    const newer = currentVersion && isUpgrade(currentVersion, release.version)
+    const available = !newer && (!version || isUpgrade(release.version, version))
+    if (available) offers.set(id, { release, exe, currentVersion, expires: Date.now() + 15 * 60_000 })
+    return { available, version: release.version, size: release.size, currentVersion, repair: !version }
+  } catch (e) {
+    signal.throwIfAborted()
+    throw new ServiceError(e.message === 'manifest' ?
+      name + ' 的官方版本信息未通过校验，请稍后再检查。' :
+      '暂时无法检查 ' + name + ' 组件更新，请检查网络后重试。')
+  }
+}
+
+async function confirmedUpdate(id, exe, version, signal) {
+  const offer = offers.get(id)
+  const expired = () => new ServiceError('组件或版本信息已变化，请重新检查更新。')
+  if (!offer || offer.expires < Date.now() || offer.release.version !== version || !exe || offer.exe !== exe)
+    throw expired()
+  const current = await cliVersion(exe, signal, cliCommand).catch(() => null)
+  signal.throwIfAborted()
+  if (current && !isUpgrade(version, current)) return null
+  if (current && current !== offer.currentVersion) throw expired()
+  return offer.release
+}
+
+export async function setupAssistant(provider, action, cancel, report, version) {
   if (!canSetup(provider, action)) throw new ServiceError('不支持此操作。')
-  // CodeBuddy 自己等待微信确认约五分钟，留出启动和接收回执的时间。
-  const loginTimeout = provider === 'buddy' ? 330_000 : 180_000
+  // CodeBuddy 和 Qoder 的登录窗口约五分钟，留出启动和接收回执的时间。
+  const loginTimeout = provider === 'buddy' || isQoder(provider) ? 330_000 : 180_000
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(action === 'login' ? loginTimeout : 900_000)])
   const name = names[provider]
   const exe = await executable(provider)
-  const standalone = exe && !workBuddyBundleFor(exe)
-  if (action === 'install') {
-    if (standalone) return
+  if (action === 'check-update') return previewUpdate(provider, exe, signal)
+  const updating = action === 'update'
+  if (action === 'install' || updating) {
+    if (exe && !updating) return { changed: false }
     if (!packages[provider].release) throw new ServiceError('这台电脑暂不支持直接安装 ' + name + '，请查看手动安装方法。')
+    const release = updating ? await confirmedUpdate(provider, exe, version, signal) : packages[provider].release
+    if (!release) return { changed: false }
     try {
-      await installPackage(provider, signal, report)
+      const result = await installPackage(provider, signal, report, release)
+      if (result?.changed) {
+        offers.delete(provider)
+        return result
+      }
     } catch (e) {
+      signal.throwIfAborted()
       if (provider === 'opencode-free') {
         if (['checksum', 'size', 'archive', 'entry'].includes(e.message))
           throw new ServiceError('免费试用组件校验未通过，已停止安装。请重新下载。')
@@ -151,15 +210,20 @@ export async function setupAssistant(provider, action, cancel, report) {
           throw new ServiceError('暂时无法写入免费试用组件，请稍后重试或检查文件夹权限。')
         throw new ServiceError('免费试用组件下载或安装未完成。请检查网络和剩余空间，再点下载。')
       }
+      const step = updating ? '更新' : '安装'
+      const safe = updating ? '原组件仍保留。' : ''
       if (['checksum', 'size', 'archive', 'entry', 'manifest'].includes(e.message))
-        throw new ServiceError(name + ' 安装包校验未通过，已停止安装。请重试或查看官方安装指南。')
-      if (e.code === 'ENOSPC') throw new ServiceError('磁盘空间不足，未能安装 ' + name + '。')
-      throw new ServiceError('未能安装 ' + name + '。请检查网络和磁盘空间，或查看手动安装方法。')
+        throw new ServiceError(name + ' 安装包校验未通过，已停止' + step + '。' + safe + '请稍后重试。')
+      if (e.message === 'version') throw new ServiceError(name + ' 组件启动检查未通过。' + safe + '请稍后重试。')
+      if (e.code === 'ENOSPC') throw new ServiceError('磁盘空间不足，未能' + step + ' ' + name + '。' + safe)
+      if (['EBUSY', 'EPERM', 'EACCES'].includes(e.code))
+        throw new ServiceError('暂时无法写入 ' + name + ' 组件，请检查文件夹权限后重试。' + safe)
+      throw new ServiceError('未能' + step + ' ' + name + '。' + safe + '请检查网络和磁盘空间后重试。')
     }
     if (!await executable(provider)) throw new ServiceError('未能启动 ' + name + '，请重新查找或查看安装指南。')
     return
   }
-  if (!standalone) throw new ServiceError('没有找到独立的 ' + name + ' 备课组件，请重新查找助手。')
+  if (!exe) throw new ServiceError('没有找到独立的 ' + name + ' 备课组件，请重新查找助手。')
   try {
     if (provider === 'buddy') await loginBuddy(exe, signal)
     else if (provider === 'doubao') await loginDoubao(exe, signal, report)
@@ -167,6 +231,7 @@ export async function setupAssistant(provider, action, cancel, report) {
   } catch {
     if (provider === 'buddy') throw new ServiceError('没有收到微信确认。请再点「微信登录」，在新打开的腾讯页面完成授权。')
     if (provider === 'doubao') throw new ServiceError('没有完成登录。请重新获取二维码，或更新豆包工作组件后再试。')
+    if (isQoder(provider)) throw new ServiceError('尚未确认 ' + name + ' 登录。请检查浏览器中的授权结果，完成后点「重新查找」。')
     throw new ServiceError(name + ' 未完成授权。请检查浏览器和网络，或查看手动登录方法。')
   }
 }

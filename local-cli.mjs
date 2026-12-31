@@ -10,7 +10,7 @@ import { tools, cliCommand, executable, removeToolTemp, ServiceError, safeEnv, c
 import { freeEnvironment } from './opencode-free.mjs'
 import { failure, freeRateLimit, serviceFailure } from './model-errors.mjs'
 import { runtimeById } from './runtimes.mjs'
-import { doubaoImageTransport, doubaoPages } from './doubao-images.mjs'
+import { checkDoubaoSession, doubaoImageTransport, doubaoPages } from './doubao-images.mjs'
 
 const isWin = platform() === 'win32'
 
@@ -35,6 +35,15 @@ function parseResult(value, id) {
   } catch {}
   const problem = serviceFailure(id, s.split('{', 1)[0])
   if (problem) throw problem
+  // 豆包有时会返回外层损坏、内部对象完整的讲稿。只接收完整对象，
+  // 避免把嵌套的家长提示当成整本讲稿，继而自动重发书页。
+  if (id === 'doubao') {
+    const start = s.indexOf('{'), end = s.lastIndexOf('}')
+    if (start >= 0 && end > start && (start > 0 || end < s.length - 1)) {
+      try { return JSON.parse(s.slice(start, end + 1)) } catch {}
+    }
+    throw new ServiceError('豆包工作返回的内容格式不完整。请重试或换一个模型。')
+  }
   for (let start = 0; start < s.length; start++) {
     if (s[start] !== '{') continue
     let depth = 0,
@@ -169,9 +178,12 @@ async function printMode(req, c, exe, dir, files) {
       '-',
     ]
     input = req.prompt
-  } else if (id === 'qoder') {
+  } else if (runtimeById[id].transport === 'qoder-print') {
     args = [
       '--no-session-persistence',
+      '--strict-mcp-config',
+      '--setting-sources',
+      'project',
       '--model',
       model,
       '--tools',
@@ -201,7 +213,8 @@ async function printMode(req, c, exe, dir, files) {
       ...(id === 'claude' ? claudeScope : ['--setting-sources', 'project']),
       '--no-session-persistence',
     ]
-    if (runtimeById[id].modelDiscovery === 'buddy' && req.onActivity) args.push('--include-partial-messages', '--effort', 'minimal')
+    // 不强制推理强度，部分可识图的型号拒绝 minimal。
+    if (runtimeById[id].modelDiscovery === 'buddy' && req.onActivity) args.push('--include-partial-messages')
     const content = [
       ...req.images.map((b) => ({
         type: 'image',
@@ -253,8 +266,9 @@ async function printMode(req, c, exe, dir, files) {
   req.signal.throwIfAborted()
   if (code !== 0) throw failure(id, proc.log.text + ' ' + stdout.slice(-2000))
   if (id === 'codex') return jsonResult(await readFile(join(dir, 'out.json'), 'utf8'), id)
-  if (id === 'qoder') {
+  if (runtimeById[id].transport === 'qoder-print') {
     const v = jsonResult(stdout, id)
+    if (v.is_error || v.success === false) throw failure(id, stdout)
     return jsonResult(v.result ?? v.response ?? v, id)
   }
   let result = '',
@@ -321,7 +335,7 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
   const commands = {
     gemini: ['--acp', '--model', model, '--extensions', 'none', '--allowed-mcp-server-names', '__none__'],
     qwen: ['--acp', '--safe-mode', '--model', model, '--max-tool-calls', '0'],
-    doubao: ['acp', 'serve', ...(model ? ['--model', model] : []), '--permission-mode', 'plan'],
+    doubao: ['acp', 'serve', ...(model ? ['--model', model] : []), '--permission-mode', 'default'],
     kimi: ['acp'],
     agy: ['acp'],
     opencode: ['acp'],
@@ -360,7 +374,7 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
   }
   const call = (method, params) =>
     new Promise((resolve, reject) => {
-      if (exited) return reject(proc.fail())
+      if (exited || stopped) return reject(stopReason || proc.fail())
       const seqId = ++seq
       pending.set(seqId, { resolve, reject })
       send({ id: seqId, method, params })
@@ -383,16 +397,17 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
         if (msg.params?.sessionId !== sessionId || (next && next.currentValue !== model)) return stopSession()
       }
       if (attachments) {
-        if (msg.params?.sessionId !== sessionId || !attachments.accept(u)) return stopSession()
+        const issue = msg.params?.sessionId !== sessionId ? attachments.blocked('组件返回的会话不匹配') : attachments.issue(u)
+        if (issue) return stopSession(issue)
       } else if (u?.sessionUpdate === 'tool_call' || u?.sessionUpdate === 'tool_call_update') return stopSession()
       if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') answer += u.content.text
       if (answer.length > maxChars) proc.stop()
     } else if (msg.method && msg.id != null) {
       if (msg.method === 'session/request_permission') {
         send({ id: msg.id, result: { outcome: { outcome: 'cancelled' } } })
-        stopSession()
+        stopSession(attachments?.blocked('组件请求额外权限'))
       } else send({ id: msg.id, error: { code: -32601, message: 'Unavailable' } })
-      if ((attachments || free) && !stopped) stopSession()
+      if ((attachments || free) && !stopped) stopSession(attachments?.blocked('组件请求调用其他本机功能'))
     } else if (pending.has(msg.id)) {
       const { resolve, reject } = pending.get(msg.id)
       pending.delete(msg.id)
@@ -432,12 +447,15 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
     if (id === 'doubao' && automaticModel(option?.options?.find(o => o.value === model)?.name))
       throw new ServiceError('请指定一个固定的豆包模型，不能使用自动路由。', 'account')
     if (transport === 'attachments') {
-      const permission = session.configOptions?.find(o => o.id === '_permissions')
-      if (!sessionId || session.modes?.currentModeId !== 'plan' || permission?.currentValue !== 'ask_always')
-        throw new ServiceError('豆包工作没有进入只读模式，已停止发送书页。', 'tool')
-      if (!current || current !== model)
-        throw new ServiceError('豆包工作没有选中指定模型，请换个模型再试。', 'account')
-      attachments = await doubaoPages(dir, req.images, req.signal, model)
+      const lowerEffort = checkDoubaoSession(session, dir, model)
+      attachments = doubaoPages(dir, req.images, model)
+      if (lowerEffort) {
+        const changed = await call('session/set_config_option', { sessionId, configId: 'effort', value: 'low' })
+        checkDoubaoSession({ ...session, configOptions: changed?.configOptions }, dir, model, true)
+      }
+      req.signal.throwIfAborted()
+      if (stopped || exited) throw new ServiceError('豆包工作连接已中断，未发送书页。', 'tool')
+      await attachments.write(req.signal)
     }
     if (current !== model) {
       if (option) {
@@ -467,15 +485,13 @@ async function acpMode(req, c, exe, dir, { checkOnly = false, env = { ...safeEnv
     }
     if (attachments && !attachments.complete())
       throw serviceFailure(id, answer.split('{', 1)[0]) ||
-        new ServiceError('豆包工作未读全本次图片，请重试或换一个支持看图的模型。', 'vision')
+        attachments.blocked('组件未读全本次图片')
     return jsonResult(answer, id)
   } catch (error) {
     req.signal.throwIfAborted()
     if (stopReason) throw stopReason
     if (stopped && free)
       throw new ServiceError('免费试用组件请求了额外操作或更换模型，已停止备课。', 'tool')
-    if (stopped && attachments)
-      throw new ServiceError('豆包工作请求了额外操作，或无法核对读取的图片。已停止备课，未授予额外权限。', 'vision')
     throw error
   } finally {
     proc.child.stdin.end()
@@ -509,11 +525,6 @@ export async function checkClaudeEndpoint(signal, dir = safeEnv.CLAUDE_CONFIG_DI
 }
 
 export async function localModel(req, config) {
-  if (config.provider === 'workbuddy-desktop') {
-    throw new ServiceError(
-      '绘本搭子无法直接使用 WorkBuddy 桌面端登录，请选择 CodeBuddy CLI 或 API Key。', 'tool',
-    )
-  }
   const exe = await executable(config.provider)
   if (!exe) throw new ServiceError('本机没有找到该工具，请安装后重新检测。', 'tool')
   if (config.provider === 'claude') await checkClaudeEndpoint(req.signal)

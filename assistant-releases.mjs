@@ -1,5 +1,11 @@
-// 从 OpenAI npm 平台包、Antigravity CLI 发布清单、腾讯安装脚本配套校验表和
-// @bytedance/doubao-cli artifacts.json 固定下载地址和摘要。升级须同时核对大小、入口与安装测试。
+// 两个站点使用同一套命令协议，安装来源、可执行文件和登录配置分开。
+export const qoderChannels = {
+  'qoder-cn': { name: 'Qoder 国内版', binary: 'qoderclicn', base: 'https://static.qoder.com.cn/qoder-cli-cn' },
+  qoder: { name: 'Qoder 国际版', binary: 'qodercli', base: 'https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli' },
+}
+export const isQoder = id => typeof id === 'string' && Object.hasOwn(qoderChannels, id)
+
+// 首次安装使用内置的官方分平台包、大小和摘要。独立 CLI 更新时再查各自的官方发布清单。
 export const releases = {
   // 官方 @opencode/cli 分平台包。只提取当前架构的可执行文件，不运行 npm 安装脚本。
   'opencode-free': {
@@ -70,33 +76,77 @@ export const releases = {
   },
   buddy: {
     'darwin-arm64': {
-      version: '2.191.6', size: 86690908,
-      url: 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/download/2.191.6/codebuddy-code_Darwin_arm64.tar.gz',
-      sha256: 'c97e17c1504b74465dfbf825434896607ef57427fd5fc07dc817d97fc7285127',
+      version: '2.192.0', size: 87134323,
+      url: 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/download/2.192.0/codebuddy-code_Darwin_arm64.tar.gz',
+      sha256: '69a2f53f0a9ed05857d5effee4949a259ea25f57b06363b6c2c42bbc4291d828',
     },
     'darwin-x64': {
-      version: '2.191.6', size: 90018812,
-      url: 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/download/2.191.6/codebuddy-code_Darwin_x86_64.tar.gz',
-      sha256: '00ba894c069c004a84ea084b7d5312a354a13f14756e57e835546c3b89980b75',
+      version: '2.192.0', size: 90471608,
+      url: 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/download/2.192.0/codebuddy-code_Darwin_x86_64.tar.gz',
+      sha256: '49c3208245baae1fa46a171d8e9f0d964b5b9399522c2a20099e814219241dce',
     },
     'win32-x64': {
-      version: '2.191.6', size: 103650248,
-      url: 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/download/2.191.6/codebuddy-code_Windows_x86_64.zip',
-      sha256: '6cf6b2d30854ca39d222fd05c917b5953acc612da18c3106682daf30ae759cc9',
+      version: '2.192.0', size: 104107797,
+      url: 'https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/download/2.192.0/codebuddy-code_Windows_x86_64.zip',
+      sha256: '9a19536599d2e78b69696c21bb4cb6943cf60c3eb5883c74fbc1026d8ba411cc',
+    },
+  },
+  'qoder-cn': {
+    'win32-x64': {
+      version: '1.2.8', size: 105503224,
+      url: 'https://static.qoder.com.cn/qoder-cli-cn/releases/1.2.8/qoderclicn-windows-x64.zip',
+      sha256: '0710d12b77d1b8359ca55ba776139ac028d5e6815e43879a3f34dc88ed78956c',
+    },
+    'win32-arm64': {
+      version: '1.2.8', size: 92115350,
+      url: 'https://static.qoder.com.cn/qoder-cli-cn/releases/1.2.8/qoderclicn-windows-arm64.zip',
+      sha256: '67c7e01b8c635690cc7365e914839ebed80b205d02216ec0166161733c5451b3',
+    },
+    'darwin-arm64': {
+      version: '1.2.8', size: 85768329,
+      url: 'https://static.qoder.com.cn/qoder-cli-cn/releases/1.2.8/qoderclicn-darwin-arm64.tar.gz',
+      sha256: '263e8f948e75f826ec13db43ff946df6a2a9b562fbf1cff065ea9bc57e5a2d5b',
+    },
+    'darwin-x64': {
+      version: '1.2.8', size: 89282815,
+      url: 'https://static.qoder.com.cn/qoder-cli-cn/releases/1.2.8/qoderclicn-darwin-x64.tar.gz',
+      sha256: 'a7e68f65178327399b5ca025fc2b33d44ab66b678450cbb610a190f1e644bddb',
+    },
+  },
+  qoder: {
+    'win32-x64': {
+      version: '1.2.7', size: 115232728,
+      url: 'https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/1.2.7/qodercli-windows-x64.zip',
+      sha256: '7ee2ab2f3e3c71ed291aaff9e5dc85a7ac838bdaed81e979594dd3b4de2dbbc7',
+    },
+    'win32-arm64': {
+      version: '1.2.7', size: 94022713,
+      url: 'https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/1.2.7/qodercli-windows-arm64.zip',
+      sha256: '4f950058773063aceada2d82c870de52092a3e1a308a5ce346698ca306b8ba01',
+    },
+    'darwin-arm64': {
+      version: '1.2.7', size: 85372827,
+      url: 'https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/1.2.7/qodercli-darwin-arm64.tar.gz',
+      sha256: '0ac4467c930b81650107aab6853e5d857427f5cf16c904e0686aab99e6d1809f',
+    },
+    'darwin-x64': {
+      version: '1.2.7', size: 90015181,
+      url: 'https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/1.2.7/qodercli-darwin-x64.tar.gz',
+      sha256: 'fc421f4f92113433bc89c568fa52aef7d61c6bc96fa457db1cb7244debc0a070',
     },
   },
   doubao: {
-    'darwin-arm64': {
-      version: '2.41.1', size: 66154913,
-      url: 'https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/2.41.1/doubao-cli-2.41.1-darwin-arm64-signed-signed.tar.gz',
-      sha256: '7f6b9a51be94ab88340c96d124eb11a9013ef2fd02f0fc857232a14e02391dcf',
-      root: 'doubao-cli-2.41.1-darwin-arm64',
-    },
     'win32-x64': {
-      version: '2.41.1', size: 233288370,
-      url: 'https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/2.41.1/doubao-cli-2.41.1-win-x64-signed.zip',
-      sha256: 'dbf4681ffd4ec730d30f5932c6283805623a78985bfce2668a84634d9bd12935',
-      root: 'doubao-cli-2.41.1-win-x64',
+      version: '2.42.1', size: 239934543,
+      url: 'https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/2.42.1/doubao-cli-2.42.1-win-x64-signed.zip',
+      sha256: '98911adf7ee42fed953727e2aced9320b2cbb166124d66de965089a6de9cc334',
+      root: 'doubao-cli-2.42.1-win-x64',
+    },
+    'darwin-arm64': {
+      version: '2.42.1', size: 69137228,
+      url: 'https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/2.42.1/doubao-cli-2.42.1-darwin-arm64-signed-signed.tar.gz',
+      sha256: '59fab1660d7cbad3d291d6b91fbaba1c9f388a1091656b770fe1a9686663c947',
+      root: 'doubao-cli-2.42.1-darwin-arm64',
     },
   },
 }

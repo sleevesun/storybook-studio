@@ -194,7 +194,7 @@ export function createShelf(options = {}) {
     const data = (await readObject(configFile, '工作台设置')) || {}
     return {
       endpoint: safeEndpoint(data.endpoint),
-      verification: ['verified', 'skipped', 'failed'].includes(data.verification) ? data.verification : 'untested',
+      verification: ['verified', 'skipped', 'failed', 'expired'].includes(data.verification) ? data.verification : 'untested',
       verificationVersion: data.verificationVersion,
       lessonChecks: Array.isArray(data.lessonChecks) ? data.lessonChecks
         .filter(r => r && typeof r.provider === 'string' && typeof r.model === 'string' &&

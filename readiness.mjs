@@ -4,16 +4,15 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual, promisify } from 'node:util'
-import { apis, claudeScope, cliCommand, doubaoIssue, executable, removeToolTemp, ServiceError, tools, safeEnv } from './catalog.mjs'
+import { apis, claudeScope, cliCommand, doubaoIssue, executable, qoderIssue, qoderLoggedIn, qoderStatusArgs, removeToolTemp, ServiceError, tools, safeEnv } from './catalog.mjs'
+import { isQoder, qoderChannels } from './assistant-releases.mjs'
 import { freeEnvironment } from './opencode-free.mjs'
-import { workBuddyBundleFor } from './runtimes.mjs'
 import { serviceFailure } from './model-errors.mjs'
 import { prepare } from './lessons.mjs'
 import { createShelf } from './shelf.mjs'
 import { attachCoach, hasEnglish, scriptLines } from './public/guide.mjs'
 
 const run = promisify(execFile)
-const desktopHint = '绘本搭子无法直接使用 WorkBuddy 桌面端登录。请选择 CodeBuddy CLI 或 API Key。'
 
 // 用当前可执行文件的指纹识别工具更新，不把本机路径、凭据或模型回复写入设置。
 export async function runtimeStamp(c) {
@@ -23,11 +22,6 @@ export async function runtimeStamp(c) {
   try {
     const file = await stat(exe)
     const parts = [exe, file.size, file.mtimeMs]
-    const bundle = workBuddyBundleFor(exe)
-    if (bundle) {
-      const module = await stat(bundle.module)
-      parts.push(module.size, module.mtimeMs, process.version)
-    }
     return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 20)
   } catch { return '' }
 }
@@ -60,7 +54,6 @@ async function inspect(id, args, signal, stage) {
 }
 
 export async function checkTool(c, signal) {
-  if (c.provider === 'workbuddy-desktop') throw new ServiceError(desktopHint, 'tool')
   if (apis[c.provider]) return
   await inspect(c.provider, ['--version'], signal, 'tool')
 }
@@ -68,6 +61,13 @@ export async function checkTool(c, signal) {
 export async function checkAccount(c, signal) {
   if (c.provider === 'codex') await inspect('codex', ['login', 'status'], signal, 'account')
   if (c.provider === 'agy') await inspect('agy', ['login', '--status'], signal, 'account')
+  if (isQoder(c.provider)) {
+    const name = qoderChannels[c.provider].name
+    const raw = await inspect(c.provider, qoderStatusArgs, signal, 'account')
+    const loggedIn = qoderLoggedIn(raw)
+    if (loggedIn === false) throw new ServiceError(name + ' 尚未登录，请先登录再试讲。', 'account')
+    if (loggedIn === null) throw new ServiceError(qoderIssue(raw, c.provider)?.message || '无法确认 ' + name + ' 的登录状态，请重新查找。', 'account')
+  }
   if (c.provider === 'doubao') {
     const state = await inspect('doubao', ['auth', 'status', '--verify'], signal, 'account')
     const problem = doubaoIssue(state)
@@ -198,7 +198,8 @@ export async function runReadiness({ candidate, signal, invoke, verify, shelf, t
     }))
   } catch (error) {
     signal.throwIfAborted()
-    if (!error.stage) error.stage = stage
+    // 样书附件检查失败不改变已通过的数字识图结果。账号、额度和工具故障保留原阶段。
+    if (!error.stage || (stage === 'lesson' && error.doubaoAttachment)) error.stage = stage
     throw error
   }
 }
